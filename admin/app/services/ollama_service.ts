@@ -320,7 +320,11 @@ export class OllamaService {
    * (the embedding model, the benchmark model); a download the user asked for goes through
    * downloadModel. A server NOMAD doesn't own is left alone unless ai.manageRemoteModels is on (#1699).
    */
-  public async ensureModel(model: string): Promise<{ success: boolean; message: string }> {
+  public async ensureModel(
+    model: string,
+    progressCallback?: (percent: number, bytes?: { downloadedBytes: number; totalBytes: number }) => void,
+    signal?: AbortSignal
+  ): Promise<{ success: boolean; message: string }> {
     await this._ensureDependencies()
     const installed = await this.getModels(true)
     if (installed.some((m) => m.name === model)) {
@@ -329,7 +333,7 @@ export class OllamaService {
     if (remoteModelsProtected(this.backend, await KVStore.getValue('ai.manageRemoteModels'))) {
       return { success: false, message: remotePullRefusal(model, this.baseUrl!) }
     }
-    return this.downloadModel(model)
+    return this.downloadModel(model, progressCallback, signal)
   }
 
   /**
