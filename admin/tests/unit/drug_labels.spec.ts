@@ -377,8 +377,39 @@ test.group('nameFromSplProductData', () => {
       nameFromSplProductData(
         'CVS Pharmacy Clotrimazole 3 Clotrimazole BENZYL ALCOHOL CETOSTEARYL ALCOHOL CETYL ESTERS WAX'
       ),
-      'CVS Pharmacy Clotrimazole 3 Clotrimazole'
+      'CVS Pharmacy Clotrimazole 3'
     )
+  })
+
+  test('stops where a lower-case ingredient list repeats the name', ({ assert }) => {
+    assert.equal(
+      nameFromSplProductData(
+        'MOXATAG amoxicillin amoxicillin amoxicillin anhydrous crospovidone FD&C blue no. 2 hypromellose'
+      ),
+      'MOXATAG amoxicillin'
+    )
+  })
+
+  test('a name that starts in capitals still stops at its ingredient list', ({ assert }) => {
+    assert.equal(
+      nameFromSplProductData(
+        'AUGMENTIN AMOX/CLAV.POT.ORAL SUSP AMOXICILLIN AMOXICILLIN ANHYDROUS CLAVULANIC ACID CLAVULANIC ACID'
+      ),
+      'AUGMENTIN AMOX/CLAV.POT.ORAL SUSP AMOXICILLIN'
+    )
+    assert.equal(
+      nameFromSplProductData(
+        'KOLORZ TOPICAL ANESTHETIC TRIPLE MINT Benzocaine BENZOCAINE BENZOCAINE POLYETHYLENE GLYCOL 3350'
+      ),
+      'KOLORZ TOPICAL ANESTHETIC TRIPLE MINT Benzocaine'
+    )
+  })
+
+  test('caps a name with no stopping point at 12 words', ({ assert }) => {
+    const name = nameFromSplProductData(
+      'Advanced Detox Core Formula Dulcamara, Echinacea Angustifolia, Aesculus Hippocastanum, Antimonium Tartaricum, Ascorbic Acid, Berberis Vulgaris, Carduus Marianus'
+    )
+    assert.equal(name!.split(' ').length, 12)
   })
 
   test('all-caps label: leading capitals up to where they repeat', ({ assert }) => {
