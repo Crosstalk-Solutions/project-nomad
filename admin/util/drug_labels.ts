@@ -208,50 +208,45 @@ function isUpperWord(word: string): boolean {
   return /[A-Za-z]/.test(word) && word === word.toUpperCase()
 }
 
+/** Longest fallback name, in words. Real product names fit; ingredient lists don't. */
+const MAX_NAME_WORDS = 12
+
 /**
  * Product name from `spl_product_data_elements`, for labels openFDA did not
- * harmonize. That field reads "<product name> <generic name> <INGREDIENT LIST>",
- * where the ingredient list is upper case:
+ * harmonize. That field reads "<product name> <generic name> <ingredient list>",
+ * and the ingredient list starts by repeating the active ingredient:
  *
- *   "Claritin Loratadine ANHYDROUS CITRIC ACID SILICON DIOXIDE ..." → "Claritin Loratadine"
- *   "Lunesta ESZOPICLONE ESZOPICLONE ESZOPICLONE CALCIUM ..."        → "Lunesta"
+ *   "Claritin Loratadine ANHYDROUS CITRIC ACID SILICON DIOXIDE ..."  → "Claritin Loratadine"
+ *   "MOXATAG amoxicillin amoxicillin amoxicillin anhydrous ..."      → "MOXATAG amoxicillin"
+ *   "CVS Pharmacy Clotrimazole 3 Clotrimazole BENZYL ALCOHOL ..."    → "CVS Pharmacy Clotrimazole 3"
  *   "DEXAMETHASONE DEXAMETHASONE DEXAMETHASONE BENZOIC ACID ..."     → "DEXAMETHASONE"
  *
- * The name runs up to the first three consecutive upper-case words (a single
- * capitalized brand word such as "CVS" or "SPF" doesn't end it). When the field
- * starts in capitals, the name is the leading capitals up to where they repeat.
- * A name repeated back to back ("Tri-Mili X Tri-Mili X") is collapsed.
+ * The name ends at the first word that repeats one already in it, or — once the
+ * name has a lower-case word — at a run of three upper-case words (the usual
+ * casing of the ingredient list; a single capitalized word such as "CVS" or
+ * "SPF" doesn't end it), and is capped at MAX_NAME_WORDS.
  *
  * On 5,000 harmonized labels (openfda block hidden), the result contains every
- * brand-name token for 97% and the generic name for 92%, with no stray tokens
- * for 93%.
+ * brand-name token for 96% and the generic name for 92%, with no stray tokens
+ * for 96%.
  */
 export function nameFromSplProductData(spl: string | null | undefined): string | null {
   if (!spl) return null
   const words = spl.split(/\s+/).filter((w) => w.length > 0)
-  if (words.length === 0) return null
 
-  let end = 0
-  while (end < words.length && !words.slice(end, end + 3).every(isUpperWord)) end++
-  let name = words.slice(0, end)
-
-  if (name.length === 0) {
-    for (const word of words) {
-      if (name.length > 0 && (word === name[0] || !isUpperWord(word))) break
-      name.push(word)
-      if (name.length >= 8) break
-    }
+  const name: string[] = []
+  const seen = new Set<string>()
+  for (const [i, word] of words.entries()) {
+    const wordKey = word.toLowerCase().replace(/[^a-z0-9]/g, '')
+    if (wordKey && seen.has(wordKey)) break
+    const nameHasLowerCase = name.some((w) => !isUpperWord(w))
+    if (nameHasLowerCase && words.slice(i, i + 3).every(isUpperWord)) break
+    name.push(word)
+    if (wordKey) seen.add(wordKey)
+    if (name.length >= MAX_NAME_WORDS) break
   }
 
-  const phrase = (from: number, to: number) => name.slice(from, to).join(' ').toLowerCase()
-  for (let n = 1; n <= Math.floor(name.length / 2); n++) {
-    if (phrase(0, n) === phrase(n, 2 * n)) {
-      name = name.slice(0, n)
-      break
-    }
-  }
-
-  const result = name.slice(0, 20).join(' ').trim()
+  const result = name.join(' ').trim()
   return result.length > 0 ? clamp(result, COL.BRAND) : null
 }
 
