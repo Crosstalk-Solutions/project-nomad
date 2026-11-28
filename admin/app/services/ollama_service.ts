@@ -1023,6 +1023,11 @@ export class OllamaService {
    * ("input length exceeds the context length"). Matches both the native /api/embed axios error
    * shape and the OpenAI-compat BadRequestError. Drives the truncate-and-retry here and the
    * non-retryable classification in EmbedFileJob (#881).
+   *
+   * llama.cpp's llama-server words the same condition differently, and must match too or the
+   * whole embed batch is dropped instead of retried (#1684):
+   * - 400 `exceed_context_size_error`: "input (2454 tokens) is larger than the max context size (2048 tokens). skipping"
+   * - 500: "input (2111 tokens) is too large to process. increase the physical batch size (current batch size: 2048)"
    */
   public static isContextLengthError(err: unknown): boolean {
     const parts: string[] = []
@@ -1034,7 +1039,11 @@ export class OllamaService {
     const haystack = parts.join(' ').toLowerCase()
     return (
       (haystack.includes('context length') && haystack.includes('exceed')) ||
-      haystack.includes('input length exceeds')
+      haystack.includes('input length exceeds') ||
+      // llama.cpp
+      haystack.includes('exceed_context_size_error') ||
+      haystack.includes('larger than the max context size') ||
+      haystack.includes('too large to process')
     )
   }
 
