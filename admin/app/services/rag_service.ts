@@ -47,7 +47,7 @@ const EXCLUDE_EVAL_FILTER = {
 import type { KbIngestStateValue } from '../../types/kb_ingest_state.js'
 import { ZIMExtractionService } from './zim_extraction_service.js'
 import { ZIM_BATCH_SIZE } from '../../constants/zim_extraction.js'
-import { hasMoreArticleBatches } from '../utils/zim_batch_decision.js'
+import { hasMoreArticleBatches, zimBatchEmbedFailed } from '../utils/zim_batch_decision.js'
 import { EMBEDDING_MODEL_NAME } from '../../constants/ollama.js'
 import {
   ProcessAndEmbedFileResponse,
@@ -638,6 +638,7 @@ export class RagService {
 
     // Process each chunk individually with its metadata
     let totalChunks = 0
+    let failedChunks = 0
     for (let i = 0; i < zimChunks.length; i++) {
       const zimChunk = zimChunks[i]
       const result = await this.embedAndStoreText(zimChunk.text, {
@@ -674,10 +675,25 @@ export class RagService {
 
       if (result) {
         totalChunks += result.chunks
+      } else {
+        failedChunks++
       }
 
       if (onProgress) {
         await onProgress(((i + 1) / zimChunks.length) * 100)
+      }
+    }
+
+    // Every chunk failing means the embedding backend is unusable, not that the
+    // batch was empty. Fail the batch so EmbedFileJob retries it in place instead
+    // of advancing through the archive and marking it indexed with 0 chunks (#1683).
+    if (zimBatchEmbedFailed({ chunksAttempted: zimChunks.length, chunksFailed: failedChunks })) {
+      return {
+        success: false,
+        message:
+          `None of the ${zimChunks.length} chunks in this batch could be embedded. ` +
+          `Check that the embedding model (${EMBEDDING_MODEL_NAME}) is available on the AI host; ` +
+          'the underlying error is logged above.',
       }
     }
 
