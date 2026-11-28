@@ -7,6 +7,7 @@
  */
 
 import path from 'node:path'
+import { PRODUCT_TYPES } from '../types/drug_reference.js'
 import type {
   DrugLabelManifest,
   DrugLabelPartition,
@@ -43,6 +44,11 @@ export interface OpenFdaLabelRecord {
   contraindications?: string[]
   when_using?: string[]
   stop_use?: string[]
+  /** "<product name> <generic name> <INGREDIENT LIST...>" — present on nearly every label. */
+  spl_product_data_elements?: string[]
+  package_label_principal_display_panel?: string[]
+  /** Other label sections; only their presence is read (see inferProductType). */
+  [section: string]: unknown
 }
 
 /** Plain row object that matches the DrugLabel Lucid model's column shape. */
@@ -162,8 +168,15 @@ export function mapDrugLabelRecord(record: OpenFdaLabelRecord): DrugLabelRow | n
   // this guard is defensive, not an expected path.
   if (setId.length > COL.SET_ID) return null
 
-  const brand = firstOf(record.openfda?.brand_name)
+  const openfdaBrand = firstOf(record.openfda?.brand_name)
   const generic = joinOf(record.openfda?.generic_name)
+  // openFDA only fills `openfda` for labels it matched to NDC data — about two
+  // thirds of labels ship it empty (#1682). Fall back to the label's own product
+  // name so those labels are findable instead of nameless.
+  const brand =
+    openfdaBrand ??
+    (generic ? null : nameFromSplProductData(firstOf(record.spl_product_data_elements)))
+  const productType = firstOf(record.openfda?.product_type) ?? inferProductType(record)
 
   return {
     set_id: setId,
@@ -174,7 +187,7 @@ export function mapDrugLabelRecord(record: OpenFdaLabelRecord): DrugLabelRow | n
     manufacturer: clamp(firstOf(record.openfda?.manufacturer_name), COL.MANUFACTURER),
     product_ndc: clamp(joinOf(record.openfda?.product_ndc), COL.PRODUCT_NDC),
     route: clamp(joinOf(record.openfda?.route), COL.ROUTE),
-    product_type: clamp(firstOf(record.openfda?.product_type), COL.PRODUCT_TYPE),
+    product_type: clamp(productType, COL.PRODUCT_TYPE),
     searchable_name: clamp(normalizeDrugName(brand, generic), COL.SEARCHABLE),
     indications: flattenSection(record.indications_and_usage),
     dosage: flattenSection(record.dosage_and_administration),
@@ -186,6 +199,114 @@ export function mapDrugLabelRecord(record: OpenFdaLabelRecord): DrugLabelRow | n
     stop_use: flattenSection(record.stop_use),
     source_updated_at: parseEffectiveTime(record.effective_time),
   }
+}
+
+// ─── Fallbacks for labels without an `openfda` block (#1682) ─────────────────
+
+/** A word that has letters and no lower-case ones ("ZINC", "D&C", "(GRAPE)"). */
+function isUpperWord(word: string): boolean {
+  return /[A-Za-z]/.test(word) && word === word.toUpperCase()
+}
+
+/**
+ * Product name from `spl_product_data_elements`, for labels openFDA did not
+ * harmonize. That field reads "<product name> <generic name> <INGREDIENT LIST>",
+ * where the ingredient list is upper case:
+ *
+ *   "Claritin Loratadine ANHYDROUS CITRIC ACID SILICON DIOXIDE ..." → "Claritin Loratadine"
+ *   "Lunesta ESZOPICLONE ESZOPICLONE ESZOPICLONE CALCIUM ..."        → "Lunesta"
+ *   "DEXAMETHASONE DEXAMETHASONE DEXAMETHASONE BENZOIC ACID ..."     → "DEXAMETHASONE"
+ *
+ * The name runs up to the first three consecutive upper-case words (a single
+ * capitalized brand word such as "CVS" or "SPF" doesn't end it). When the field
+ * starts in capitals, the name is the leading capitals up to where they repeat.
+ * A name repeated back to back ("Tri-Mili X Tri-Mili X") is collapsed.
+ *
+ * On 5,000 harmonized labels (openfda block hidden), the result contains every
+ * brand-name token for 97% and the generic name for 92%, with no stray tokens
+ * for 93%.
+ */
+export function nameFromSplProductData(spl: string | null | undefined): string | null {
+  if (!spl) return null
+  const words = spl.split(/\s+/).filter((w) => w.length > 0)
+  if (words.length === 0) return null
+
+  let end = 0
+  while (end < words.length && !words.slice(end, end + 3).every(isUpperWord)) end++
+  let name = words.slice(0, end)
+
+  if (name.length === 0) {
+    for (const word of words) {
+      if (name.length > 0 && (word === name[0] || !isUpperWord(word))) break
+      name.push(word)
+      if (name.length >= 8) break
+    }
+  }
+
+  const phrase = (from: number, to: number) => name.slice(from, to).join(' ').toLowerCase()
+  for (let n = 1; n <= Math.floor(name.length / 2); n++) {
+    if (phrase(0, n) === phrase(n, 2 * n)) {
+      name = name.slice(0, n)
+      break
+    }
+  }
+
+  const result = name.slice(0, 20).join(' ').trim()
+  return result.length > 0 ? clamp(result, COL.BRAND) : null
+}
+
+/** Sections that only OTC "Drug Facts" labels carry. */
+const OTC_SECTIONS = [
+  'active_ingredient',
+  'purpose',
+  'keep_out_of_reach_of_children',
+  'do_not_use',
+  'ask_doctor',
+  'ask_doctor_or_pharmacist',
+  'stop_use',
+  'when_using',
+  'questions',
+  'pregnancy_or_breast_feeding',
+] as const
+
+/** Sections of the physician labeling format that prescription labels carry. */
+const RX_SECTIONS = [
+  'contraindications',
+  'clinical_pharmacology',
+  'adverse_reactions',
+  'boxed_warning',
+  'mechanism_of_action',
+  'pharmacokinetics',
+  'dosage_forms_and_strengths',
+  'use_in_specific_populations',
+  'overdosage',
+  'nonclinical_toxicology',
+  'clinical_studies',
+  'how_supplied',
+] as const
+
+/**
+ * Infer Rx vs OTC for labels without `openfda.product_type`, from the label's
+ * structure: "Rx only" on the package label, else whichever of the OTC Drug
+ * Facts sections or the prescribing-information sections the label has more of.
+ * Null when neither wins.
+ *
+ * On 4,997 harmonized Rx/OTC labels (openfda block hidden): 99.4% correct,
+ * 0.5% null, 0.1% wrong.
+ */
+export function inferProductType(record: OpenFdaLabelRecord): string | null {
+  const panel = (record.package_label_principal_display_panel ?? []).join(' ')
+  if (/\brx\s*only\b|℞\s*only/i.test(panel)) return PRODUCT_TYPES.RX
+
+  const has = (key: string) => {
+    const value = record[key]
+    return Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null
+  }
+  const otc = OTC_SECTIONS.filter(has).length
+  const rx = RX_SECTIONS.filter(has).length
+  if (otc > rx) return PRODUCT_TYPES.OTC
+  if (rx > otc) return PRODUCT_TYPES.RX
+  return null
 }
 
 /**

@@ -1,6 +1,8 @@
 import { test } from '@japa/runner'
 import {
+  inferProductType,
   mapDrugLabelRecord,
+  nameFromSplProductData,
   normalizeDrugName,
   parseDrugLabelManifest,
   type OpenFdaLabelRecord,
@@ -348,5 +350,153 @@ test.group('parseDrugLabelManifest', () => {
       },
     }
     assert.throws(() => parseDrugLabelManifest(allBad), /all partitions were invalid/)
+  })
+})
+
+// ─── Labels without an openfda block (#1682) ─────────────────────────────────
+// Strings below are verbatim openFDA `spl_product_data_elements` values.
+
+test.group('nameFromSplProductData', () => {
+  test('stops at the upper-case ingredient list', ({ assert }) => {
+    assert.equal(
+      nameFromSplProductData(
+        'Claritin Loratadine ANHYDROUS CITRIC ACID SILICON DIOXIDE D&C RED NO. 27 FD&C BLUE NO. 2'
+      ),
+      'Claritin Loratadine'
+    )
+    assert.equal(
+      nameFromSplProductData(
+        'Lunesta ESZOPICLONE ESZOPICLONE ESZOPICLONE CALCIUM PHOSPHATE, DIBASIC'
+      ),
+      'Lunesta'
+    )
+  })
+
+  test('keeps single capitalized words that are part of the name', ({ assert }) => {
+    assert.equal(
+      nameFromSplProductData(
+        'CVS Pharmacy Clotrimazole 3 Clotrimazole BENZYL ALCOHOL CETOSTEARYL ALCOHOL CETYL ESTERS WAX'
+      ),
+      'CVS Pharmacy Clotrimazole 3 Clotrimazole'
+    )
+  })
+
+  test('all-caps label: leading capitals up to where they repeat', ({ assert }) => {
+    assert.equal(
+      nameFromSplProductData(
+        'DEXAMETHASONE DEXAMETHASONE DEXAMETHASONE DEXAMETHASONE BENZOIC ACID ALCOHOL'
+      ),
+      'DEXAMETHASONE'
+    )
+    assert.equal(
+      nameFromSplProductData('HYDRALAZINE HYDROCHLORIDE HYDRALAZINE HYDROCHLORIDE HYDRALAZINE'),
+      'HYDRALAZINE HYDROCHLORIDE'
+    )
+  })
+
+  test('collapses a name repeated back to back', ({ assert }) => {
+    assert.equal(
+      nameFromSplProductData(
+        'Clarithromycin Clarithromycin CELLULOSE, MICROCRYSTALLINE CROSCARMELLOSE SODIUM HYPROMELLOSE'
+      ),
+      'Clarithromycin'
+    )
+  })
+
+  test('returns null for missing or blank input', ({ assert }) => {
+    assert.isNull(nameFromSplProductData(undefined))
+    assert.isNull(nameFromSplProductData(null))
+    assert.isNull(nameFromSplProductData('   '))
+  })
+})
+
+test.group('inferProductType', () => {
+  test('"Rx only" on the package label means prescription', ({ assert }) => {
+    const record: OpenFdaLabelRecord = {
+      set_id: 'x',
+      package_label_principal_display_panel: [
+        'NDC 42192-328-01 NP Thyroid ® (Thyroid Tablets, USP) 2 grain (120 mg) Rx Only 100 Tablets',
+      ],
+    }
+    assert.equal(inferProductType(record), 'HUMAN PRESCRIPTION DRUG')
+  })
+
+  test('prescribing-information sections mean prescription', ({ assert }) => {
+    const record: OpenFdaLabelRecord = {
+      set_id: 'x',
+      indications_and_usage: [
+        'Clonidine hydrochloride tablets are indicated in the treatment of hypertension.',
+      ],
+      contraindications: ['...'],
+      clinical_pharmacology: ['...'],
+      adverse_reactions: ['...'],
+    }
+    assert.equal(inferProductType(record), 'HUMAN PRESCRIPTION DRUG')
+  })
+
+  test('Drug Facts sections mean OTC', ({ assert }) => {
+    const record: OpenFdaLabelRecord = {
+      set_id: 'x',
+      active_ingredient: ['Ethyl alcohol 70%'],
+      purpose: ['Antiseptic'],
+      keep_out_of_reach_of_children: ['...'],
+      do_not_use: ['...'],
+    }
+    assert.equal(inferProductType(record), 'HUMAN OTC DRUG')
+  })
+
+  test('null when the structure says nothing', ({ assert }) => {
+    assert.isNull(inferProductType({ set_id: 'x', indications_and_usage: ['...'] }))
+  })
+})
+
+test.group('mapDrugLabelRecord without an openfda block', () => {
+  test('fills brand_name, searchable_name and product_type from the label itself', ({ assert }) => {
+    const record: OpenFdaLabelRecord = {
+      set_id: 'b8c1',
+      openfda: {},
+      spl_product_data_elements: [
+        'Metronidazole Metronidazole METRONIDAZOLE ANHYDROUS CELLULOSE, MICROCRYSTALLINE HYPROMELLOSE',
+      ],
+      indications_and_usage: [
+        'Symptomatic Trichomoniasis. Metronidazole tablets are indicated for ...',
+      ],
+      contraindications: ['...'],
+      clinical_pharmacology: ['...'],
+      boxed_warning: ['Metronidazole has been shown to be carcinogenic in mice and rats.'],
+    }
+    const row = mapDrugLabelRecord(record)!
+    assert.equal(row.brand_name, 'Metronidazole')
+    assert.isNull(row.generic_name)
+    assert.equal(row.searchable_name, 'metronidazole')
+    assert.equal(row.product_type, 'HUMAN PRESCRIPTION DRUG')
+  })
+
+  test('openfda values still win when present', ({ assert }) => {
+    const record: OpenFdaLabelRecord = {
+      set_id: 'b8c2',
+      openfda: {
+        brand_name: ['Claritin'],
+        generic_name: ['LORATADINE'],
+        product_type: ['HUMAN OTC DRUG'],
+      },
+      spl_product_data_elements: ['Something Else ENTIRELY DIFFERENT HERE'],
+      contraindications: ['...'],
+      clinical_pharmacology: ['...'],
+    }
+    const row = mapDrugLabelRecord(record)!
+    assert.equal(row.brand_name, 'Claritin')
+    assert.equal(row.generic_name, 'LORATADINE')
+    assert.equal(row.product_type, 'HUMAN OTC DRUG')
+  })
+
+  test('does not invent a brand when openfda has only a generic name', ({ assert }) => {
+    const row = mapDrugLabelRecord({
+      set_id: 'b8c3',
+      openfda: { generic_name: ['IBUPROFEN'] },
+      spl_product_data_elements: ['Store Brand Pain Relief Ibuprofen IBUPROFEN CORN STARCH'],
+    })!
+    assert.isNull(row.brand_name)
+    assert.equal(row.generic_name, 'IBUPROFEN')
   })
 })
