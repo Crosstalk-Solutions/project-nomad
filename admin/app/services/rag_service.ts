@@ -30,6 +30,7 @@ import { decideOrphans } from '../utils/kb_orphan_decision.js'
 import { decideContentReindex, type ReindexOutcome } from '../utils/content_reindex_decision.js'
 import KbRatioRegistry from '#models/kb_ratio_registry'
 import { decideWarnings } from '../utils/kb_warning_decision.js'
+import { buildKbSearchFilter } from '../utils/kb_search_filter.js'
 import type { FileWarning, FileWarningsResult, RetrievalFloorStats, RetrievalStages, StoredFileInfo } from '../../types/rag.js'
 import { applyRelevanceFloor } from '../utils/misc.js'
 import { KB_EVAL_COLLECTION } from '../../constants/kb_collections.js'
@@ -1018,12 +1019,7 @@ export class RagService {
         limit: searchLimit,
         score_threshold: scoreThreshold,
         with_payload: true,
-        filter: {
-          ...(inactiveSources.length > 0
-            ? { must_not: [{ key: 'source', match: { any: inactiveSources } }] }
-            : {}),
-          ...(collection ? { must: [{ key: 'collection', match: { value: collection } }] } : {}),
-        },
+        filter: buildKbSearchFilter(inactiveSources, collection),
       })
 
       logger.debug(`[RAG] Found ${searchResults.length} results above threshold ${scoreThreshold}`)
