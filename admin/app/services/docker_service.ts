@@ -28,6 +28,7 @@ import { BROADCAST_CHANNELS } from '../../constants/broadcast.js'
 import { KIWIX_LIBRARY_CMD } from '../../constants/kiwix.js'
 import { DEFAULT_OLLAMA_CONTEXT_LENGTH } from '../../constants/ollama.js'
 import { withLogRotation } from '../utils/log_rotation.js'
+import { withKiwixThemeEnv } from '../utils/kiwix_theme.js'
 
 // Written by install_nomad.sh with the host AMD GPU's gfx target.
 const AMD_GFX_MARKER_PATH = '/app/storage/.nomad-amd-gfx'
@@ -1914,6 +1915,12 @@ export class DockerService {
         !finalEnv.some((e: string) => e.startsWith('HBOX_AUTH_API_KEY_PEPPER='))
       ) {
         finalEnv = [...finalEnv, `HBOX_AUTH_API_KEY_PEPPER=${await this._resolveHomeboxPepper()}`]
+      }
+
+      // Give a Kiwix container created before the Information Library dark mode its theme env
+      // on update; the inspect-captured env above would otherwise carry the old env forward.
+      if (serviceName === SERVICE_NAMES.KIWIX) {
+        finalEnv = withKiwixThemeEnv(finalEnv)
       }
 
       const newContainerConfig: any = {
