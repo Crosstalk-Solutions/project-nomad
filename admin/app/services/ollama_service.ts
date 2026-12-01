@@ -240,7 +240,7 @@ export class OllamaService {
         }
 
         this.openai = new OpenAI({
-          apiKey: 'nomad', // Required by SDK; not validated by Ollama/LM Studio/llama.cpp
+          apiKey: 'ollama', // Required by SDK; standard placeholder accepted by Ollama and keyless OpenAI-compatible backends
           baseURL: `${this.baseUrl}/v1`,
         })
         // Native client for `/api/chat`. Only used when the backend is really Ollama
