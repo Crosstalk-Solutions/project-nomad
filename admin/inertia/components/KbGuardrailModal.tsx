@@ -1,9 +1,10 @@
-import { Fragment } from 'react'
+import { Fragment, useState } from 'react'
 import { Dialog, Transition } from '@headlessui/react'
 import { IconAlertTriangle, IconX } from '@tabler/icons-react'
 import { formatBytes } from '~/lib/util'
 import StyledButton from './StyledButton'
 import type { GuardrailVerdict } from '~/lib/kb_guardrail'
+import api from '~/lib/api'
 
 /**
  * One-time confirmation modal for bulk indexing actions that trip the
@@ -30,6 +31,22 @@ export default function KbGuardrailModal({
   // for the (impossible-by-construction) "open with empty verdict" case.
   const estimateBytes = verdict.reasons[0]?.estimateBytes ?? 0
   const freeReason = verdict.reasons.find((r) => r.kind === 'over_free_disk')
+  // The knowledge base would outgrow the machine's memory (see app/utils/kb_memory.ts)
+  const memoryReason = verdict.reasons.find((r) => r.kind === 'over_memory')
+  const diskTrips = verdict.reasons.some((r) => r.kind !== 'over_memory')
+  const [switching, setSwitching] = useState(false)
+  const [switchError, setSwitchError] = useState<string | null>(null)
+  const useCompactAndProceed = async () => {
+    setSwitching(true)
+    setSwitchError(null)
+    const result = await api.setKbStorage('compact')
+    setSwitching(false)
+    if (!result) {
+      setSwitchError('Could not switch to compact storage. Check that the AI Assistant service is running.')
+      return
+    }
+    onConfirm()
+  }
 
   return (
     <Transition appear show={isOpen} as={Fragment}>
@@ -75,10 +92,36 @@ export default function KbGuardrailModal({
                 </div>
 
                 <div className="px-6 py-5 space-y-3">
+                  {memoryReason && memoryReason.kind === 'over_memory' && (
+                    <div className="space-y-2">
+                      <p className="text-text-primary text-sm">
+                        After this batch the knowledge base would need about{' '}
+                        <strong>{formatBytes(memoryReason.neededBytes, 1)}</strong> of memory, more than the{' '}
+                        {formatBytes(memoryReason.budgetBytes, 1)} this machine can give it. Searches would be very slow or time out,
+                        and every chat would wait for them.
+                      </p>
+                      {memoryReason.level === 'use_compact' ? (
+                        <p className="text-text-secondary text-sm">
+                          <strong>Compact storage</strong> keeps a one-byte copy of each number in memory and the full vectors on disk,
+                          about {formatBytes(memoryReason.compactBytes, 1)} for this batch, with near-identical results.
+                          Existing entries are converted in the background.
+                        </p>
+                      ) : (
+                        <p className="text-text-secondary text-sm">
+                          Even compact storage would need about {formatBytes(memoryReason.compactBytes, 1)}. Consider indexing
+                          less, or leave document search off and let the assistant answer from the offline library.
+                        </p>
+                      )}
+                      {switchError && <p className="text-red-600 text-sm">{switchError}</p>}
+                    </div>
+                  )}
+
+                  {diskTrips && (
                   <p className="text-text-primary text-sm">
                     Indexing this batch for the AI Assistant will use approximately{' '}
                     <strong>{formatBytes(estimateBytes, 1)}</strong> of disk space for embeddings, on top of the raw downloads.
                   </p>
+                  )}
 
                   {freeReason && (
                     <p className="text-text-secondary text-sm">
@@ -95,7 +138,17 @@ export default function KbGuardrailModal({
                   <StyledButton variant="outline" size="md" onClick={onCancel}>
                     Cancel
                   </StyledButton>
-                  <StyledButton variant="primary" size="md" onClick={onConfirm}>
+                  {memoryReason && memoryReason.kind === 'over_memory' && memoryReason.level === 'use_compact' && (
+                    <StyledButton variant="primary" size="md" onClick={useCompactAndProceed} disabled={switching}>
+                      {switching ? 'Switching…' : 'Use compact storage and proceed'}
+                    </StyledButton>
+                  )}
+                  <StyledButton
+                    variant={memoryReason?.kind === 'over_memory' && memoryReason.level === 'use_compact' ? 'outline' : 'primary'}
+                    size="md"
+                    onClick={onConfirm}
+                    disabled={switching}
+                  >
                     Proceed anyway
                   </StyledButton>
                 </div>
