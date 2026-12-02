@@ -29,7 +29,7 @@ export default function ModelsPage(props: {
   models: {
     availableModels: NomadOllamaModel[]
     installedModels: NomadInstalledModel[]
-    settings: { chatSuggestionsEnabled: boolean; aiAssistantCustomName: string; remoteOllamaUrl: string; ollamaFlashAttention: boolean; autoThinking: boolean; tasksModel: string; ragEnabled: boolean; contextWindow: string; minRelevance: number; relevanceCheck: boolean; responseStyle: string }
+    settings: { chatSuggestionsEnabled: boolean; aiAssistantCustomName: string; remoteOllamaUrl: string; manageRemoteModels: boolean; ollamaFlashAttention: boolean; autoThinking: boolean; tasksModel: string; ragEnabled: boolean; contextWindow: string; minRelevance: number; relevanceCheck: boolean; responseStyle: string }
     /** Effective window per installed model, as resolved by ContextWindowService. */
     resolvedContextWindows?: Record<string, number>
   }
@@ -59,6 +59,7 @@ export default function ModelsPage(props: {
     props.models.settings.aiAssistantCustomName
   )
   const [remoteOllamaUrl, setRemoteOllamaUrl] = useState(props.models.settings.remoteOllamaUrl)
+  const [manageRemoteModels, setManageRemoteModels] = useState(props.models.settings.manageRemoteModels)
   const [remoteOllamaError, setRemoteOllamaError] = useState<string | null>(null)
   const [remoteOllamaSaving, setRemoteOllamaSaving] = useState(false)
 
@@ -518,6 +519,19 @@ export default function ModelsPage(props: {
                 </StyledButton>
               )}
             </div>
+            {props.models.settings.remoteOllamaUrl && (
+              <div className="mt-4">
+                <Switch
+                  checked={manageRemoteModels}
+                  onChange={(newVal) => {
+                    setManageRemoteModels(newVal)
+                    updateSettingMutation.mutate({ key: 'ai.manageRemoteModels', value: newVal })
+                  }}
+                  label="Manage models on the remote server"
+                  description="Other programs may use the same server. While this is off, NOMAD does not delete models there, and switching chat models does not unload the models other programs have loaded."
+                />
+              </div>
+            )}
           </div>
 
           <ActiveModelDownloads withHeader />

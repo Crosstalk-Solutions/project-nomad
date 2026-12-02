@@ -57,6 +57,8 @@ export const KV_STORE_SCHEMA = {
   'ai.assistantCustomName':     'string',
   'gpu.type':                   'string',
   'ai.remoteOllamaUrl':         'string',
+  // A remote Ollama is often shared with other programs: deleting or unloading models there needs this opt-in (#1699)
+  'ai.manageRemoteModels':      'boolean',
   'ai.ollamaFlashAttention':    'boolean',
   'ai.autoThinking':            'boolean',
   // Model used for ancillary AI work (chat titles, chat suggestions) instead of
