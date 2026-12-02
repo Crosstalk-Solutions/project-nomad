@@ -24,6 +24,7 @@ import useDebounce from '~/hooks/useDebounce'
 import ActiveModelDownloads from '~/components/ActiveModelDownloads'
 import { useSystemInfo } from '~/hooks/useSystemInfo'
 import GpuPassthroughAlert from '~/components/GpuPassthroughAlert'
+import KbStorageCard from '~/components/KbStorageCard'
 
 export default function ModelsPage(props: {
   models: {
@@ -338,6 +339,8 @@ export default function ModelsPage(props: {
                 label="Knowledge Base Retrieval"
                 description="Search your knowledge base for relevant documents before answering. Turn this off to save memory and speed up replies when your knowledge base is small or empty. This is the same switch as the one in the chat window."
               />
+              {/* memory the knowledge base needs, and compact storage */}
+              <KbStorageCard />
               <Input
                 name="aiAssistantCustomName"
                 label="Assistant Name"
