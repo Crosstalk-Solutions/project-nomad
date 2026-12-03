@@ -338,6 +338,14 @@ router
       summary: 'Configure a remote Ollama endpoint',
       tags: ['ollama'],
     })
+    documented(router.get('/host-detect', [OllamaController, 'hostDetect']), {
+      summary: 'Find Ollama servers already running on this machine',
+      tags: ['ollama'],
+    })
+    documented(router.post('/copy-embedder', [OllamaController, 'copyEmbedder']), {
+      summary: "Copy NOMAD's search model to an AI server, offline",
+      tags: ['ollama'],
+    })
     documented(router.get('/remote-status', [OllamaController, 'remoteStatus']), {
       summary: 'Get remote Ollama status',
       tags: ['ollama'],

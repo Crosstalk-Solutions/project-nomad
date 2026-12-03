@@ -39,6 +39,21 @@ function serializeChatRequest(chatRequest: OllamaChatRequestWithImages): {
   return { body: formData }
 }
 
+/** The search-model comparison and a detected AI server (see app/utils/host_ai.ts). */
+export type EmbedderInfo = {
+  status: 'same' | 'missing' | 'different' | 'unverified' | 'no-local'
+  localDigest?: string | null
+  remoteDigest?: string | null
+}
+export type HostAiServer = {
+  url: string
+  reachable: boolean
+  version?: string
+  models?: number
+  embedder?: EmbedderInfo
+  advice?: string
+}
+
 class API {
   private client: AxiosInstance
 
@@ -85,11 +100,36 @@ class API {
     })()
   }
 
-  async configureRemoteOllama(remoteUrl: string | null): Promise<{ success: boolean; message: string }> {
+  // Reads the server's answer whatever its status, so a refusal's reason reaches the page (catchInternal turns
+  // a thrown 4xx into a generic error); `acceptEmbedderChange` confirms switching to a different search model.
+  async configureRemoteOllama(
+    remoteUrl: string | null,
+    acceptEmbedderChange = false
+  ): Promise<{ success: boolean; message: string; embedder?: EmbedderInfo } | undefined> {
+    return catchInternal(async () => {
+      const response = await this.client.post<{
+        success: boolean
+        message: string
+        embedder?: EmbedderInfo
+      }>('/ollama/configure-remote', { remoteUrl, acceptEmbedderChange }, { validateStatus: () => true })
+      return response.data
+    })()
+  }
+
+  /** Ollama servers already running on this machine. */
+  async detectHostAi(): Promise<{ servers: HostAiServer[] } | undefined> {
+    return catchInternal(
+      async () => (await this.client.get<{ servers: HostAiServer[] }>('/ollama/host-detect')).data
+    )()
+  }
+
+  /** Copy NOMAD's search model to the AI server, offline. */
+  async copyEmbedder(url?: string): Promise<{ success: boolean; message: string } | undefined> {
     return catchInternal(async () => {
       const response = await this.client.post<{ success: boolean; message: string }>(
-        '/ollama/configure-remote',
-        { remoteUrl }
+        '/ollama/copy-embedder',
+        { url },
+        { validateStatus: () => true, timeout: 35 * 60_000 }
       )
       return response.data
     })()

@@ -7,7 +7,7 @@ import StyledButton from '~/components/StyledButton'
 import useServiceInstalledStatus from '~/hooks/useServiceInstalledStatus'
 import Alert from '~/components/Alert'
 import { useNotifications } from '~/context/NotificationContext'
-import api from '~/lib/api'
+import api, { type HostAiServer } from '~/lib/api'
 import { useModals } from '~/context/ModalContext'
 import StyledModal from '~/components/StyledModal'
 import type { NomadInstalledModel } from '../../../types/ollama'
@@ -62,13 +62,57 @@ export default function ModelsPage(props: {
   const [remoteOllamaError, setRemoteOllamaError] = useState<string | null>(null)
   const [remoteOllamaSaving, setRemoteOllamaSaving] = useState(false)
 
-  async function handleSaveRemoteOllama() {
+  // AI servers already on this machine, the search-model check and its offline copy
+  const [hostServers, setHostServers] = useState<HostAiServer[] | null>(null)
+  const [hostDetecting, setHostDetecting] = useState(false)
+  const [embedderNotice, setEmbedderNotice] = useState<{
+    text: string
+    canCopy: boolean
+    needsConfirm: boolean
+  } | null>(null)
+  const [embedderCopying, setEmbedderCopying] = useState(false)
+
+  async function handleDetectHostAi() {
+    setHostDetecting(true)
+    try {
+      const res = await api.detectHostAi()
+      setHostServers(res?.servers ?? [])
+    } finally {
+      setHostDetecting(false)
+    }
+  }
+
+  async function handleCopyEmbedder() {
+    setEmbedderCopying(true)
+    try {
+      const res = await api.copyEmbedder(remoteOllamaUrl || undefined)
+      if (res) {
+        addNotification({ message: res.message, type: res.success ? 'success' : 'error' })
+        if (res.success) setEmbedderNotice(null)
+      }
+    } finally {
+      setEmbedderCopying(false)
+    }
+  }
+
+  async function handleSaveRemoteOllama(acceptEmbedderChange = false) {
     setRemoteOllamaError(null)
+    setEmbedderNotice(null)
     setRemoteOllamaSaving(true)
     try {
-      const res = await api.configureRemoteOllama(remoteOllamaUrl || null)
+      const res = await api.configureRemoteOllama(remoteOllamaUrl || null, acceptEmbedderChange)
+      if (res && !res.success) {
+        setRemoteOllamaError(res.message)
+        if (res.embedder?.status === 'different') {
+          setEmbedderNotice({ text: res.message, canCopy: false, needsConfirm: true })
+        }
+      }
       if (res?.success) {
         addNotification({ message: res.message, type: 'success' })
+        if (res.embedder?.status === 'missing' && res.embedder.localDigest) {
+          setEmbedderNotice({ text: res.message, canCopy: true, needsConfirm: false })
+          return
+        }
         router.reload()
       }
     } catch (error: any) {
@@ -499,7 +543,7 @@ export default function ModelsPage(props: {
               </div>
               <StyledButton
                 variant="primary"
-                onClick={handleSaveRemoteOllama}
+                onClick={() => handleSaveRemoteOllama()}
                 loading={remoteOllamaSaving}
                 disabled={remoteOllamaSaving || !remoteOllamaUrl}
                 className="mb-0.5"
@@ -518,6 +562,68 @@ export default function ModelsPage(props: {
                 </StyledButton>
               )}
             </div>
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <StyledButton
+                variant="secondary"
+                onClick={handleDetectHostAi}
+                loading={hostDetecting}
+                disabled={hostDetecting}
+              >
+                Find AI already on this machine
+              </StyledButton>
+              {hostServers && hostServers.length === 0 && (
+                <span className="text-sm text-text-secondary">
+                  None found at host.docker.internal:11434. If Ollama runs elsewhere (for example on
+                  Windows outside WSL), enter its address above.
+                </span>
+              )}
+            </div>
+            {hostServers && hostServers.length > 0 && (
+              <ul className="mt-3 space-y-2">
+                {hostServers.map((s) => (
+                  <li key={s.url} className="text-sm flex flex-wrap items-center gap-3">
+                    <span className="font-mono">{s.url}</span>
+                    <span className="text-text-secondary">
+                      Ollama {s.version}, {s.models} models. {s.advice}
+                    </span>
+                    <StyledButton variant="primary" onClick={() => setRemoteOllamaUrl(s.url)}>
+                      Use this
+                    </StyledButton>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {embedderNotice && (
+              <div className="mt-4">
+                <Alert
+                  type="warning"
+                  variant="bordered"
+                  title="Search model"
+                  message={embedderNotice.text}
+                />
+                <div className="mt-2 flex gap-3">
+                  {embedderNotice.canCopy && (
+                    <StyledButton
+                      variant="primary"
+                      onClick={handleCopyEmbedder}
+                      loading={embedderCopying}
+                      disabled={embedderCopying}
+                    >
+                      Copy the search model (no internet needed)
+                    </StyledButton>
+                  )}
+                  {embedderNotice.needsConfirm && (
+                    <StyledButton
+                      variant="danger"
+                      onClick={() => handleSaveRemoteOllama(true)}
+                      loading={remoteOllamaSaving}
+                    >
+                      Switch anyway
+                    </StyledButton>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           <ActiveModelDownloads withHeader />
