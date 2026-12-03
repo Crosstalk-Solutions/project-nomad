@@ -34,6 +34,19 @@ import type { FileWarning, FileWarningsResult, RetrievalFloorStats, RetrievalSta
 import { applyRelevanceFloor } from '../utils/misc.js'
 import { KB_EVAL_COLLECTION } from '../../constants/kb_collections.js'
 import { UnrecoverableError } from 'bullmq'
+// Compact vector storage and the memory check (app/utils/kb_memory.ts)
+import { readFile } from 'node:fs/promises'
+import { totalmem } from 'node:os'
+import {
+  COMPACT_CREATE,
+  COMPACT_PATCH,
+  COMPACT_SEARCH_PARAMS,
+  FULL_PATCH,
+  isCompactCollection,
+  kbStorageVerdict,
+  usableMemory,
+  type KbStorageVerdict,
+} from '../utils/kb_memory.js'
 
 /**
  * Qdrant filter that hides the developer eval corpus from every read path that
@@ -162,11 +175,15 @@ export class RagService {
       const collectionExists = collections.collections.some((col) => col.name === collectionName)
 
       if (!collectionExists) {
+        // New collections are compact (int8 in memory, full vectors on disk), so a large library
+        // never outgrows the machine's memory. Search re-scores with the full vectors (COMPACT_SEARCH_PARAMS).
         await this.qdrant!.createCollection(collectionName, {
           vectors: {
             size: dimensions,
             distance: 'Cosine',
+            on_disk: true,
           },
+          ...COMPACT_CREATE,
         })
       }
 
@@ -1047,6 +1064,8 @@ export class RagService {
         limit: searchLimit,
         score_threshold: scoreThreshold,
         with_payload: true,
+        // Re-score int8 hits with the full vectors; ignored by a collection without quantization
+        params: COMPACT_SEARCH_PARAMS,
         filter: {
           // Denylist, not allowlist: a point with no `active` field at all
           // (not yet backfilled) must still be found by default. Search
@@ -1334,6 +1353,51 @@ export class RagService {
     } catch {
       return false
     }
+  }
+
+  /**
+   * How the knowledge base is stored and whether it fits this machine's memory. `addChunks` are
+   * chunks about to be indexed (from KbRatioRegistry estimates), so the check can run before indexing starts.
+   */
+  public async getStorageStatus(addChunks = 0): Promise<
+    KbStorageVerdict & {
+      storedChunks: number
+      addChunks: number
+      totalMemoryBytes: number
+      /** green: ready · yellow: rebuilding segments (after a switch) · red: failed */
+      qdrantStatus: string
+    }
+  > {
+    await this._ensureCollection(RagService.CONTENT_COLLECTION_NAME, RagService.EMBEDDING_DIMENSION)
+    const info = await this.qdrant!.getCollection(RagService.CONTENT_COLLECTION_NAME)
+    const storedChunks = info.points_count ?? 0
+    let cgroup: string | null = null
+    for (const p of ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes']) {
+      cgroup = await readFile(p, 'utf8').catch(() => null)
+      if (cgroup !== null) break
+    }
+    const totalMemoryBytes = usableMemory(totalmem(), cgroup)
+    const verdict = kbStorageVerdict({
+      chunks: storedChunks + Math.max(0, addChunks),
+      dimensions: RagService.EMBEDDING_DIMENSION,
+      compact: isCompactCollection(info.config),
+      totalMemoryBytes,
+      m: (info.config as any)?.hnsw_config?.m ?? 16,
+    })
+    return { ...verdict, storedChunks, addChunks, totalMemoryBytes, qdrantStatus: String(info.status) }
+  }
+
+  /**
+   * Switch the knowledge base between compact and full storage. Qdrant rebuilds segments in the
+   * background (hours for millions of chunks; status is "yellow" meanwhile). Nothing is deleted either way.
+   */
+  public async setStorageMode(mode: 'compact' | 'full'): Promise<void> {
+    await this._ensureCollection(RagService.CONTENT_COLLECTION_NAME, RagService.EMBEDDING_DIMENSION)
+    await this.qdrant!.updateCollection(
+      RagService.CONTENT_COLLECTION_NAME,
+      (mode === 'compact' ? COMPACT_PATCH : FULL_PATCH) as any
+    )
+    logger.info(`[RAG] Knowledge base storage switched to ${mode}; Qdrant is rebuilding segments`)
   }
 
   public async getStoredFiles(): Promise<StoredFileInfo[]> {
