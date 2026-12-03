@@ -20,6 +20,7 @@ import { BROADCAST_CHANNELS } from '../../constants/broadcast.js'
 import env from '#start/env'
 import { NOMAD_API_DEFAULT_BASE_URL } from '../../constants/misc.js'
 import KVStore from '#models/kv_store'
+import { remoteDeleteRefusal, remoteModelsProtected } from '../utils/remote_models.js'
 import type { ModelCapabilities } from '../utils/model_capabilities.js'
 import {
   installedModelsFromOpenAIResponse,
@@ -975,6 +976,12 @@ export class OllamaService {
       return { success: false, message: 'AI service is not initialized.' }
     }
 
+    // #1699: on a remote server other programs may use the same models; deleting needs ai.manageRemoteModels.
+    const remoteUrl = await KVStore.getValue('ai.remoteOllamaUrl')
+    if (remoteModelsProtected(remoteUrl, await KVStore.getValue('ai.manageRemoteModels'))) {
+      return { success: false, message: remoteDeleteRefusal(modelName, String(remoteUrl)) }
+    }
+
     try {
       await axios.delete(`${this.baseUrl}/api/delete`, {
         data: { model: modelName },
@@ -1204,6 +1211,14 @@ export class OllamaService {
   public async unloadAllChatModelsExcept(targetModel: string | null): Promise<string[]> {
     await this._ensureDependencies()
     if (!this.baseUrl) return []
+
+    // #1699: on a remote server the loaded models may belong to other programs. Unloading them is left to
+    // their own keep-alive unless ai.manageRemoteModels is on.
+    const remoteUrl = await KVStore.getValue('ai.remoteOllamaUrl')
+    if (remoteModelsProtected(remoteUrl, await KVStore.getValue('ai.manageRemoteModels'))) {
+      logger.debug('[OllamaService] Remote AI server: not unloading models other programs may be using')
+      return []
+    }
 
     let loadedModels: string[] = []
     try {
