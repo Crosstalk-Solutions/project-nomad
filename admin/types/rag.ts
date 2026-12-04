@@ -25,6 +25,8 @@ export type ProcessAndEmbedFileResponse = {
   totalArticles?: number
   // Dirents already finished in this ZIM. Continuation jobs seek to it.
   resumeAtDirent?: number
+  // ZIM entries this batch skipped as translations into other languages (#1453).
+  otherLanguageSkipped?: number
 }
 export type ProcessZIMFileResponse = ProcessAndEmbedFileResponse
 
@@ -203,6 +205,9 @@ export type StoredFileInfo = {
   /** Whether this file's chunks are included in RAG search results. Toggling
    * this never deletes or re-embeds vectors — see #1119. */
   active: boolean
+  /** ZIM entries left out of the index as translations into languages the
+   * archive does not declare. Absent or 0 for everything else. See #1453. */
+  otherLanguageSkipped?: number
 }
 
 /**

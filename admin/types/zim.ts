@@ -95,6 +95,9 @@ export type ExtractZIMContentOptions = {
   batchSize?: number // Max articles to process in this batch
   // Dirents already finished in iterByPath(). The next batch seeks here.
   resumeAtDirent?: number
+  // Skip translation subpages (`Title/es`) in languages the archive does not
+  // declare. Off unless asked for, so the extractor's default is to read everything.
+  skipOtherLanguages?: boolean
 }
 
 export type ExtractZIMChunkingStrategy = 'structured' | 'simple'

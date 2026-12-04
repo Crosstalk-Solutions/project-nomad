@@ -287,6 +287,34 @@ export default function KnowledgeBaseModal({
     },
   })
 
+  // Whether a ZIM's translations into other languages are indexed along with
+  // the language it declares. Unset is off. (#1453)
+  const { data: indexAllLanguagesSetting } = useQuery({
+    queryKey: ['indexAllLanguages'],
+    queryFn: () => api.getSetting('rag.indexAllLanguages'),
+  })
+  const indexAllLanguages =
+    indexAllLanguagesSetting?.value === true || indexAllLanguagesSetting?.value === 'true'
+
+  const updateIndexAllLanguagesMutation = useMutation({
+    mutationFn: (enabled: boolean) => api.updateSetting('rag.indexAllLanguages', enabled),
+    onSuccess: (_data, enabled) => {
+      queryClient.invalidateQueries({ queryKey: ['indexAllLanguages'] })
+      addNotification({
+        type: 'success',
+        message: enabled
+          ? 'Translations inside a ZIM will be indexed too.'
+          : 'Only the language a ZIM is published in will be indexed.',
+      })
+    },
+    onError: (error: any) => {
+      addNotification({
+        type: 'error',
+        message: error?.message || 'Failed to update the language setting.',
+      })
+    },
+  })
+
   const uploadMutation = useMutation({
     mutationFn: (file: File) => api.uploadDocument(file, uploadCollection || undefined),
   })
@@ -716,6 +744,27 @@ export default function KnowledgeBaseModal({
                 })}
               </div>
             </div>
+            <div className="mt-4 pt-4 border-t border-border-subtle flex flex-wrap items-center justify-between gap-3">
+              <div className="flex-1 min-w-[14rem]">
+                <label
+                  htmlFor="kb-index-all-languages"
+                  className="text-sm font-medium text-text-primary cursor-pointer"
+                >
+                  Index every language in a ZIM?
+                </label>
+                <p className="text-xs text-text-muted mt-1">
+                  Some ZIMs include translations of every article. When off, only the language the
+                  ZIM is published in is indexed, which saves disk and time. Changes apply to
+                  content indexed after this setting changes.
+                </p>
+              </div>
+              <Switch
+                id="kb-index-all-languages"
+                checked={indexAllLanguages}
+                onChange={(val) => updateIndexAllLanguagesMutation.mutate(val)}
+                disabled={updateIndexAllLanguagesMutation.isPending}
+              />
+            </div>
           </div>
 
           <div className="my-8">
@@ -857,12 +906,19 @@ export default function KnowledgeBaseModal({
                     }
                     const warnings = fileWarnings[record.source] ?? []
                     const pill = renderStatePill(record)
+                    const otherLanguageSkipped = record.otherLanguageSkipped ?? 0
                     return (
                       <div className="flex flex-col gap-1.5">
                         <span className="text-text-primary">{record.displayName}</span>
-                        {(pill || warnings.length > 0) && (
+                        {(pill || warnings.length > 0 || otherLanguageSkipped > 0) && (
                           <div className="flex flex-wrap items-center gap-1.5">
                             {pill}
+                            {otherLanguageSkipped > 0 && (
+                              <span className="inline-flex items-center self-start text-xs font-normal text-text-secondary bg-surface-secondary border border-border-subtle rounded px-2 py-0.5">
+                                Skipped {otherLanguageSkipped.toLocaleString()}{' '}
+                                {otherLanguageSkipped === 1 ? 'page' : 'pages'} in other languages
+                              </span>
+                            )}
                             {warnings.map((w, i) => (
                               <span
                                 key={i}
