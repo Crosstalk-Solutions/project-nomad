@@ -48,6 +48,7 @@ import type { KbIngestStateValue } from '../../types/kb_ingest_state.js'
 import { ZIMExtractionService } from './zim_extraction_service.js'
 import { ZIM_BATCH_SIZE } from '../../constants/zim_extraction.js'
 import { hasMoreArticleBatches } from '../utils/zim_batch_decision.js'
+import { isIndexAllLanguagesEnabled } from '../utils/zim_language.js'
 import { EMBEDDING_MODEL_NAME } from '../../constants/ollama.js'
 import {
   ProcessAndEmbedFileResponse,
@@ -621,20 +622,38 @@ export class RagService {
       `[RAG] Extracting ZIM content (batch: offset=${startOffset}, size=${ZIM_BATCH_SIZE}${resumeAtDirent !== undefined ? ', seek' : ''})`
     )
 
+    // Read per batch, so the setting is honoured by a ZIM that is already
+    // part-way through. A failed read keeps the default.
+    let indexAllLanguages = false
+    try {
+      indexAllLanguages = isIndexAllLanguagesEnabled(await KVStore.getValue('rag.indexAllLanguages'))
+    } catch (error) {
+      logger.warn(
+        `[RAG] Failed to read rag.indexAllLanguages, skipping other-language entries: ${error instanceof Error ? error.message : error}`
+      )
+    }
+
     const {
       chunks: zimChunks,
       totalArticles,
       articlesProcessed,
+      otherLanguageSkipped,
       resumeAtDirent: nextResumeAtDirent,
     } = await zimExtractionService.extractZIMContent(filepath, {
       startOffset,
       batchSize: ZIM_BATCH_SIZE,
       resumeAtDirent,
+      skipOtherLanguages: !indexAllLanguages,
     })
 
     logger.info(
       `[RAG] Extracted ${zimChunks.length} chunks from ZIM file with enhanced metadata (file totalArticles=${totalArticles})`
     )
+    if (otherLanguageSkipped > 0) {
+      logger.info(
+        `[RAG] Skipped ${otherLanguageSkipped} entries in other languages in this batch (turn on "Index every language" in the Knowledge Base to include them)`
+      )
+    }
 
     // Process each chunk individually with its metadata
     let totalChunks = 0
@@ -722,6 +741,7 @@ export class RagService {
       articlesProcessed,
       totalArticles,
       resumeAtDirent: nextResumeAtDirent,
+      otherLanguageSkipped,
     }
   }
 
@@ -1378,6 +1398,7 @@ export class RagService {
           chunks_embedded: number
           collection: string | null
           active: boolean
+          other_language_skipped: number
         }
       >()
       try {
@@ -1386,7 +1407,8 @@ export class RagService {
           'state',
           'chunks_embedded',
           'collection',
-          'active'
+          'active',
+          'other_language_skipped'
         )
         for (const row of stateRows) {
           sources.add(row.file_path)
@@ -1399,6 +1421,7 @@ export class RagService {
             // aria-checked="1", which is not a valid ARIA value and leaves screen
             // readers with no idea whether the toggle is on.
             active: Boolean(row.active),
+            other_language_skipped: Number(row.other_language_skipped) || 0,
           })
         }
       } catch (error) {
@@ -1427,6 +1450,7 @@ export class RagService {
             isUserUpload,
             collection: row?.collection ?? null,
             active: row ? Boolean(row.active) : true,
+            otherLanguageSkipped: row?.other_language_skipped ?? 0,
           }
         })
       )
