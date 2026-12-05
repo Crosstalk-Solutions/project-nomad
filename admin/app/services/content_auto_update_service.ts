@@ -4,6 +4,7 @@ import KVStore from '#models/kv_store'
 import InstalledResource from '#models/installed_resource'
 import { DownloadService } from '#services/download_service'
 import { CollectionUpdateService } from '#services/collection_update_service'
+import { CollectionManifestService } from '#services/collection_manifest_service'
 import { DrugReferenceService } from '#services/drug_reference_service'
 import {
   KiwixCatalogService,
@@ -275,6 +276,8 @@ export class ContentAutoUpdateService {
       // download/ingest chain) don't fit the catalog-version model. They refresh
       // via `attemptDrugDataset()`, which the same content-update job runs under
       // the same master switch + window.
+      // Re-key rows for renamed resources first (see syncRenamedResources).
+      await new CollectionManifestService().syncRenamedResources()
       const installed = await InstalledResource.query().whereNot('resource_type', 'dataset')
       const latestByKey = await this.catalog.getLatestForResources(
         // `dataset` rows are filtered out above, so the type narrows to ZIM/map.

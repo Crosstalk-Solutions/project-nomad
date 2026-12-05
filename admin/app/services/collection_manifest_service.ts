@@ -457,6 +457,36 @@ export class CollectionManifestService {
     return migrated
   }
 
+  /**
+   * Make sure install rows are keyed by current resource ids before anything
+   * looks them up upstream. The update check and the content auto-updater both
+   * query the Kiwix catalog by `resource_id`, and a row still under a renamed
+   * resource's former id matches nothing there, so the update never shows.
+   * Until now the rename only ran when something fetched the categories spec
+   * (Easy Setup, the curated collections UI), and boot reconcile reads the
+   * cached spec, which an older version wrote without `previous_ids`.
+   *
+   * Fetches the spec (which re-keys on success) and falls back to the cached
+   * spec when offline. Never throws: a failure here must not block the check.
+   */
+  async syncRenamedResources(): Promise<void> {
+    try {
+      const refreshed = await this.fetchAndCacheSpec('zim_categories')
+      // fetchAndCacheSpec already re-keyed on a successful fetch. It returns
+      // false both for "unchanged" and for "fetch failed", so run the rename
+      // against the cache as well; on an already-migrated table it is a no-op.
+      if (!refreshed) {
+        const cached = await this.getCachedSpec<ZimCategoriesSpec>('zim_categories')
+        if (cached) await this.migrateRenamedResources(cached)
+      }
+    } catch (error) {
+      logger.error(
+        '[CollectionManifestService] Failed to sync renamed resources:',
+        error instanceof Error ? error.message : error
+      )
+    }
+  }
+
   // ---- Filesystem reconciliation ----
 
   async reconcileFromFilesystem(): Promise<{ zim: number; map: number }> {
