@@ -25,6 +25,10 @@ export class CollectionUpdateService {
    * state (version + cool-off anchor) so the auto-updater can act on it later.
    */
   async checkForUpdates(): Promise<ContentUpdateCheckResult> {
+    // Re-key rows for renamed resources first, or the catalog lookup below
+    // searches a former id that no longer exists upstream and finds no update.
+    await new CollectionManifestService().syncRenamedResources()
+
     // ZIM/map catalog update path only — exclude `dataset` resources (e.g. the
     // FDA drug labels), which are not filename-versioned and get their own
     // freshness path. No-op today (no dataset rows are written in this slice).
