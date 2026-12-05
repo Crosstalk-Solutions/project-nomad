@@ -23,6 +23,7 @@ import {
   isExportDateNewer,
 } from '../../util/drug_labels.js'
 import KVStore from '#models/kv_store'
+import { toPrefixBooleanQuery } from '../../util/drug_search.js'
 import { parseCompareIds, MAX_COMPARE } from '../../util/compare_ids.js'
 import type {
   DrugSearchResult,
@@ -57,6 +58,8 @@ export class DrugReferenceService {
    * Strategy (both scopes):
    *   1. FULLTEXT path: MATCH(cols) AGAINST(? IN NATURAL LANGUAGE MODE)
    *      — relevance-ranked, requires >= 3 chars (innodb_ft_min_token_size = 3).
+   *      The name scope also matches word prefixes ("amox" → amoxicillin); see
+   *      searchFulltext.
    *   2. LIKE fallback: query < 3 chars OR FULLTEXT throws → LIKE '%term%'.
    *   3. Both paths apply the optional product_type filter and GROUP BY collapse.
    */
@@ -112,12 +115,24 @@ export class DrugReferenceService {
     return await this.searchLike(normalized, options, limit, offset)
   }
 
+  /**
+   * Name-scope FULLTEXT search that also matches word prefixes, so a partial or
+   * half-remembered name finds the drug ("amox" → amoxicillin, "lisino" →
+   * lisinopril). Natural-language mode only matches whole words.
+   *
+   * The WHERE clause is one BOOLEAN MODE match of every word both whole and as a
+   * prefix (see toPrefixBooleanQuery) — a single indexed MATCH. Ranking is
+   * unchanged for whole-word hits: natural-language relevance first, then
+   * prefix-only hits by their boolean relevance. (OR-ing two MATCH() calls in
+   * WHERE instead defeats the FULLTEXT index: ~10-50s on 265k labels.)
+   */
   private async searchFulltext(
     normalized: string,
     opts: { productType?: string; route?: string; sort?: 'relevance' | 'name' },
     limit: number,
     offset: number
   ): Promise<DrugSearchResult[]> {
+    const prefixQuery = toPrefixBooleanQuery(normalized) ?? normalized
     let sql = `
       SELECT
         MIN(id) AS id,
@@ -127,11 +142,12 @@ export class DrugReferenceService {
         MIN(route) AS route,
         MIN(product_type) AS product_type,
         COUNT(*) AS labelCount,
-        MAX(MATCH(searchable_name) AGAINST(? IN NATURAL LANGUAGE MODE)) AS relevance
+        MAX(MATCH(searchable_name) AGAINST(? IN NATURAL LANGUAGE MODE)) AS relevance,
+        MAX(MATCH(searchable_name) AGAINST(? IN BOOLEAN MODE)) AS prefix_relevance
       FROM drug_labels
-      WHERE MATCH(searchable_name) AGAINST(? IN NATURAL LANGUAGE MODE)
+      WHERE MATCH(searchable_name) AGAINST(? IN BOOLEAN MODE)
     `
-    const bindings: unknown[] = [normalized, normalized]
+    const bindings: unknown[] = [normalized, prefixQuery, prefixQuery]
 
     if (opts.productType) {
       sql += ' AND product_type = ?'
@@ -145,7 +161,7 @@ export class DrugReferenceService {
 
     sql += `
       GROUP BY brand_name, generic_name
-      ORDER BY ${opts.sort === 'name' ? 'COALESCE(brand_name, generic_name) ASC' : 'relevance DESC'}
+      ORDER BY ${opts.sort === 'name' ? 'COALESCE(brand_name, generic_name) ASC' : 'relevance DESC, prefix_relevance DESC'}
       LIMIT ? OFFSET ?
     `
     bindings.push(limit, offset)
