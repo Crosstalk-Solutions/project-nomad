@@ -1752,6 +1752,16 @@ export class DockerService {
       if (!service.installed) {
         return { success: false, message: `Service ${serviceName} is not installed` }
       }
+      if (serviceName === SERVICE_NAMES.OLLAMA && (await KVStore.getValue('ai.remoteOllamaUrl'))) {
+        const statuses = await this.getServicesStatus()
+        if (!statuses.some((s) => s.service_name === SERVICE_NAMES.OLLAMA)) {
+          return {
+            success: false,
+            message:
+              'The AI Assistant uses a remote server (ai.remoteOllamaUrl); update that server directly.',
+          }
+        }
+      }
       if (this.activeInstallations.has(serviceName)) {
         return { success: false, message: `Service ${serviceName} already has an operation in progress` }
       }
