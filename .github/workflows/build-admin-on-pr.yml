@@ -24,3 +24,37 @@ jobs:
       - name: Run build
         run: npm run build
         working-directory: ./admin
+
+      # tests/unit mixes two runners, so `npm run test:unit` cannot gate a PR
+      # as it stands: it globs every spec, and some can never load without an app.
+      #   - Specs that import @japa/runner need a booted AdonisJS app and belong
+      #     to `node ace test unit`. They are left out automatically.
+      #   - NEEDS_APP names the node:test specs that reach the logger service at
+      #     module scope and so cannot load without an app either. Shrink the
+      #     list as those are untangled; a new spec is gated by default.
+      # Everything else is pure and runs here with no database or Redis. The env
+      # values only satisfy start/env.ts validation; nothing connects to them.
+      - name: Run unit tests
+        working-directory: ./admin
+        env:
+          NODE_ENV: test
+          PORT: 8080
+          HOST: localhost
+          URL: http://localhost:8080
+          LOG_LEVEL: info
+          APP_KEY: ci_placeholder_app_key_not_a_secret
+          DB_HOST: localhost
+          DB_PORT: 3306
+          DB_USER: root
+          DB_DATABASE: nomad
+          REDIS_HOST: localhost
+          REDIS_PORT: 6379
+        run: |
+          NEEDS_APP='app_auto_update|content_auto_update|content_auto_update_backoff'
+          mapfile -t specs < <(
+            grep -rL '@japa/runner' --include='*.spec.ts' tests/unit \
+              | grep -Ev "/(${NEEDS_APP})\.spec\.ts$" \
+              | sort
+          )
+          echo "Running ${#specs[@]} of $(find tests/unit -name '*.spec.ts' | wc -l) unit spec files"
+          node --import ts-node-maintained/register/esm --test "${specs[@]}"
