@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## Version 1.35.3 - December 8, 2026
 
 ### Features
 
