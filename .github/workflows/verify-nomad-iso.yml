@@ -1,0 +1,71 @@
+name: Verify NOMAD Ubuntu ISO tooling
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/build-nomad-iso.yml"
+      - ".github/workflows/verify-nomad-iso.yml"
+      - "install/iso/**"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Validate ISO tooling and Autoinstall
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install validation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-jsonschema python3-yaml systemd
+
+      - name: Test ISO helper functions
+        run: |
+          PYTHONPATH=install/iso python3 -m unittest discover \
+            --start-directory install/iso/tests --pattern "test_*.py" --verbose
+
+      - name: Validate Autoinstall against both Subiquity schemas
+        run: |
+          set -euo pipefail
+          for release in "24.04:noble" "26.04:resolute"; do
+            series="${release%%:*}"
+            codename="${release##*:}"
+            curl --fail --silent --show-error --location \
+              "https://raw.githubusercontent.com/canonical/subiquity/ubuntu/${codename}/autoinstall-schema.json" \
+              -o "$RUNNER_TEMP/autoinstall-${series}.json"
+            python3 install/iso/iso_tools.py validate \
+              install/iso/autoinstall-user-data.yaml \
+              "$RUNNER_TEMP/autoinstall-${series}.json" \
+              install/iso/tests/fixtures/install-sources.yaml
+          done
+
+      - name: Check shell syntax and systemd service
+        run: |
+          bash -n install/iso/build-iso.sh
+          bash -n install/iso/nomad-firstboot.sh
+          bash -n install/iso/nomad-firstboot-restore-console.sh
+          bash -n install/iso/nomad-motd
+          sudo install -D -m 0755 install/iso/nomad-firstboot.sh \
+            /usr/local/libexec/nomad-firstboot.sh
+          sudo install -D -m 0755 install/iso/nomad-firstboot-restore-console.sh \
+            /usr/local/libexec/nomad-firstboot-restore-console.sh
+          sudo install -D -m 0644 install/iso/nomad-firstboot.service \
+            /tmp/nomad-firstboot.service
+          sudo systemd-analyze verify /tmp/nomad-firstboot.service
+
+      - name: Test login message without a network address
+        run: |
+          fake_bin="$RUNNER_TEMP/fake-bin"
+          mkdir -p "$fake_bin"
+          printf '#!/bin/sh\nexit 1\n' >"$fake_bin/ip"
+          chmod 0755 "$fake_bin/ip"
+          sudo install -D -m 0644 /dev/null \
+            /var/lib/nomad-firstboot/completed
+          PATH="$fake_bin:$PATH" bash install/iso/nomad-motd \
+            >"$RUNNER_TEMP/nomad-motd.txt"
+          grep -Fq "No network IPv4 address is available yet" \
+            "$RUNNER_TEMP/nomad-motd.txt"

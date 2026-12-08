@@ -1,0 +1,43 @@
+name: Build NOMAD Ubuntu Server ISO
+
+on:
+  workflow_dispatch:
+    inputs:
+      ubuntu_series:
+        description: Ubuntu Server LTS release
+        required: true
+        type: choice
+        options:
+          - "26.04"
+          - "24.04"
+        default: "26.04"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Ubuntu ${{ inputs.ubuntu_series }} ISO
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install ISO build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl gnupg python3-jsonschema python3-yaml xorriso
+
+      - name: Build and verify ISO
+        run: |
+          bash install/iso/build-iso.sh "${{ inputs.ubuntu_series }}" "$RUNNER_TEMP/nomad-iso"
+
+      - name: Publish ISO and SHA-256 checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-nomad-ubuntu-${{ inputs.ubuntu_series }}-amd64
+          path: ${{ runner.temp }}/nomad-iso/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

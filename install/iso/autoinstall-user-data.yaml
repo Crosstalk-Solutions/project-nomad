@@ -1,0 +1,31 @@
+#cloud-config
+# Autoinstall reference:
+# https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html
+autoinstall:
+  version: 1
+  source:
+    id: ubuntu-server-minimal
+  interactive-sections:
+    - identity
+    - network
+    - storage
+  identity:
+    hostname: nomad
+    username: ""
+    password: ""
+  network:
+    version: 2
+  storage: {}
+  packages:
+    - curl
+    - iproute2
+    - sudo
+    - util-linux
+  late-commands:
+    - install -D -m 0755 /cdrom/nomad/nomad-firstboot.sh /target/usr/local/libexec/nomad-firstboot.sh
+    - install -D -m 0755 /cdrom/nomad/nomad-firstboot-restore-console.sh /target/usr/local/libexec/nomad-firstboot-restore-console.sh
+    - install -D -m 0755 /cdrom/nomad/nomad-motd /target/etc/update-motd.d/99-nomad-dashboard
+    - install -D -m 0644 /cdrom/nomad/nomad-firstboot.service /target/etc/systemd/system/nomad-firstboot.service
+    - install -D -m 0755 /cdrom/nomad/install_nomad.sh /target/opt/nomad-firstboot/install_nomad.sh
+    - install -D -m 0644 /cdrom/nomad/LICENSE /target/opt/nomad-firstboot/LICENSE
+    - curtin in-target --target=/target -- systemctl enable nomad-firstboot.service
