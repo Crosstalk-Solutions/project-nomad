@@ -5,7 +5,8 @@ export type DoResumableDownloadParams = {
   allowedMimeTypes: string[]
   signal?: AbortSignal
   onProgress?: (progress: DoResumableDownloadProgress) => void
-  onComplete?: (url: string, path: string) => void | Promise<void>
+  /** `alreadyComplete`: the file was already on disk and nothing was downloaded. */
+  onComplete?: (url: string, path: string, info: { alreadyComplete: boolean }) => void | Promise<void>
   forceNew?: boolean
   /**
    * Extra HTTP request headers sent on BOTH the HEAD probe and the GET stream.

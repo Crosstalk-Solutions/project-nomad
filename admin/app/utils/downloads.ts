@@ -140,9 +140,12 @@ export async function doResumableDownload({
     }
   }
 
-  // If final file already exists at correct size, return early (idempotent)
+  // Already complete: skip the transfer but still run onComplete so the caller can repair its record.
   const finalFileStats = await getFileStatsIfExists(filepath)
   if (finalFileStats && Number(finalFileStats.size) === totalBytes && totalBytes > 0 && !forceNew) {
+    if (onComplete) {
+      await onComplete(url, filepath, { alreadyComplete: true })
+    }
     return filepath
   }
 
@@ -150,7 +153,7 @@ export async function doResumableDownload({
   if (startByte === totalBytes && totalBytes > 0 && !forceNew) {
     await rename(tempPath, filepath)
     if (onComplete) {
-      await onComplete(url, filepath)
+      await onComplete(url, filepath, { alreadyComplete: false })
     }
     return filepath
   }
@@ -340,7 +343,7 @@ export async function doResumableDownload({
         })
       }
       if (onComplete) {
-        await onComplete(url, filepath)
+        await onComplete(url, filepath, { alreadyComplete: false })
       }
       resolve(filepath)
     })
