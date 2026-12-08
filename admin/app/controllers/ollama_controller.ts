@@ -531,11 +531,7 @@ export default class OllamaController {
 
   async deleteModel({ request }: HttpContext) {
     const reqData = await request.validateUsing(modelNameSchema)
-    await this.ollamaService.deleteModel(reqData.model)
-    return {
-      success: true,
-      message: `Model deleted: ${reqData.model}`,
-    }
+    return await this.ollamaService.deleteModel(reqData.model)
   }
 
   async dispatchModelDownload({ request }: HttpContext) {
