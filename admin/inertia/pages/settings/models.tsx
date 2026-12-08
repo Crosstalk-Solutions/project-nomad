@@ -164,6 +164,8 @@ export default function ModelsPage(props: {
           message: `Model deleted: ${modelName}.`,
           type: 'success',
         })
+      } else {
+        addNotification({ message: res.message, type: 'error' })
       }
       closeAllModals()
       router.reload()
