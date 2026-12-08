@@ -1,5 +1,14 @@
 # Release Notes
 
+## Unreleased
+
+### Features
+
+### Bug Fixes
+
+### Improvements
+- **Dependencies**: update various dependencies to their latest versions to improve security and stability (#1727). Thanks @jakeaturner for the contribution!
+
 ## Version 1.35.2 - November 24, 2026
 
 ### Features
