@@ -5,6 +5,7 @@ import { formatSpeed } from '../../app/utils/misc'
 import StyledSectionHeader from './StyledSectionHeader'
 import { IconAlertTriangle, IconX, IconLoader2, IconRefresh, IconExternalLink } from '@tabler/icons-react'
 import api from '~/lib/api'
+import { useNotifications } from '~/context/NotificationContext'
 
 interface ActiveDownloadProps {
   filetype?: useDownloadsProps['filetype']
@@ -31,6 +32,7 @@ function getDownloadStatus(download: {
 
 const ActiveDownloads = ({ filetype, withHeader = false }: ActiveDownloadProps) => {
   const { data: downloads, invalidate } = useDownloads({ filetype })
+  const { addNotification } = useNotifications()
   const [cancellingJobs, setCancellingJobs] = useState<Set<string>>(new Set())
   const [confirmingCancel, setConfirmingCancel] = useState<string | null>(null)
   const [retryingJobs, setRetryingJobs] = useState<Set<string>>(new Set())
@@ -81,7 +83,8 @@ const ActiveDownloads = ({ filetype, withHeader = false }: ActiveDownloadProps) 
   const handleRetry = async (jobId: string) => {
     setRetryingJobs((prev) => new Set(prev).add(jobId))
     try {
-      await api.retryDownloadJob(jobId)
+      const res = await api.retryDownloadJob(jobId)
+      if (res && !res.success) addNotification({ type: 'error', message: res.message })
     } finally {
       setRetryingJobs((prev) => {
         const next = new Set(prev)
