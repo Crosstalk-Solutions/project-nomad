@@ -9,7 +9,7 @@ import { FileEntry } from '../../types/files'
 import { AppAutoUpdateStatus, AutoUpdateStatus, CheckLatestVersionResult, ContentAutoUpdateStatus, SystemInformationResponse, SystemUpdateStatus } from '../../types/system'
 import { DownloadJobWithProgress, WikipediaState } from '../../types/downloads'
 import type { Country, CountryCode, CountryGroup, MapExtractPreflight } from '../../types/maps'
-import { EmbedJobWithProgress, FileWarningsResult, StoredFileInfo } from '../../types/rag'
+import { EmbedJobWithProgress, FileWarningsResult, KbStorageStatus, StoredFileInfo } from '../../types/rag'
 import type { CategoryWithStatus, CollectionWithStatus, ContentUpdateCheckResult, CreatorPackWithStatus, ResourceUpdateInfo } from '../../types/collections'
 import { catchInternal } from './util'
 import { NomadChatResponse, NomadInstalledModel, NomadOllamaModel, OllamaChatRequest } from '../../types/ollama'
@@ -582,6 +582,25 @@ class API {
   async getKbFileWarnings() {
     return catchInternal(async () => {
       const response = await this.client.get<FileWarningsResult>('/rag/file-warnings')
+      return response.data
+    })()
+  }
+
+  // Knowledge base memory check and compact storage
+  async getKbStorage(addChunks = 0) {
+    return catchInternal(async () => {
+      const response = await this.client.get<KbStorageStatus>('/rag/storage', {
+        params: addChunks > 0 ? { addChunks } : {},
+      })
+      return response.data
+    })()
+  }
+
+  async setKbStorage(mode: 'compact' | 'full') {
+    return catchInternal(async () => {
+      const response = await this.client.post<{ mode: string; message: string }>('/rag/storage', {
+        mode,
+      })
       return response.data
     })()
   }

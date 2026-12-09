@@ -81,6 +81,14 @@ const TierSelectionModal: React.FC<TierSelectionModalProps> = ({
     staleTime: 5 * 60_000,
   })
 
+  // Memory the knowledge base would need after this batch (GET /api/rag/storage?addChunks=…)
+  const { data: kbStorage } = useQuery({
+    queryKey: ['kbStorage', embedEstimate?.totalChunks ?? 0],
+    queryFn: () => api.getKbStorage(embedEstimate?.totalChunks ?? 0),
+    enabled: (embedEstimate?.totalChunks ?? 0) > 0,
+    staleTime: 60_000,
+  })
+
   const { data: ingestPolicySetting } = useQuery({
     queryKey: ['ingestPolicy'],
     queryFn: () => api.getSetting('rag.defaultIngestPolicy'),
@@ -151,6 +159,7 @@ const TierSelectionModal: React.FC<TierSelectionModalProps> = ({
       const verdict = evaluateGuardrail({
         estimateBytes: embedEstimate.totalBytes,
         freeBytes,
+        memory: kbStorage ?? null,
       })
       if (verdict.trips) {
         setGuardrailVerdict(verdict)
