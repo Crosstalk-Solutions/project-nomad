@@ -184,11 +184,12 @@ const CountryPickerModal: React.FC<CountryPickerModalProps> = ({
     try {
       setDownloading(true)
       setErrorMessage(null)
-      await api.extractMapRegion({
+      const res = await api.extractMapRegion({
         countries: [...selected],
         maxzoom,
         estimatedBytes: preflight?.bytes,
       })
+      if (!res) return // failed; api already showed an error
       onDownloadStart?.()
     } catch (err: any) {
       console.error('Extract dispatch failed:', err)
