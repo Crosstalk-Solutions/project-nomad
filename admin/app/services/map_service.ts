@@ -477,9 +477,15 @@ export class MapService implements IMapService {
     const exists = await this.checkBaseAssetsExist()
     if (exists) return true
     if (!MapService.baseAssetFilesInFlight) {
-      MapService.baseAssetFilesInFlight = this.downloadBaseAssets().finally(() => {
-        MapService.baseAssetFilesInFlight = null
-      })
+      // Return false on failure so callers show their "assets missing" state instead of a 500.
+      MapService.baseAssetFilesInFlight = this.downloadBaseAssets()
+        .catch((err) => {
+          logger.warn(`[MapService] Base asset download failed: ${err}`)
+          return false
+        })
+        .finally(() => {
+          MapService.baseAssetFilesInFlight = null
+        })
     }
     const downloaded = await MapService.baseAssetFilesInFlight
     // This instance cached `false` above; downloadBaseAssets() only updates its own instance.
