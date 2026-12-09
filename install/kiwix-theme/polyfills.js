@@ -154,8 +154,9 @@ if (!String.prototype.replaceAll) {
     frame.style.colorScheme = isDark() ? 'dark' : 'light';
     addStyle(doc, 'nomad-kiwix-article-theme', ARTICLE_CSS);
     var html = doc.documentElement;
-    html.classList.remove('nomad-invert');
     // Let the content restyle for the new color-scheme before measuring it.
+    // The invert filter doesn't change the computed background, so the class
+    // can stay on meanwhile and re-running this never flashes.
     requestAnimationFrame(function () {
       var dark = isDark();
       var pageDark = paintsDark(doc);
@@ -220,10 +221,51 @@ if (!String.prototype.replaceAll) {
   addStyle(document, 'nomad-kiwix-theme', CHROME_CSS);
   root.classList.toggle('nomad-dark', isDark());
 
+  // The frame's load event waits for every image, so on slow hardware a light
+  // article would show white for a while before it is inverted. Instead, catch
+  // each new article document as it appears and theme it once it is parsed.
+  var hookedDoc = null;
+  function hookArticle() {
+    var doc = contentDoc();
+    if (!doc || doc === hookedDoc || doc.URL === 'about:blank') return false;
+    hookedDoc = doc;
+    if (doc.readyState === 'loading') {
+      doc.addEventListener('DOMContentLoaded', applyToArticle);
+    } else {
+      applyToArticle();
+    }
+    // Watch for the next navigation from the moment this article starts to go.
+    try {
+      doc.defaultView.addEventListener('pagehide', watchForArticle);
+    } catch (e) {}
+    return true;
+  }
+
+  // Polls each frame until the next article's document replaces the old one.
+  var watching = false;
+  function watchForArticle() {
+    if (watching) return;
+    watching = true;
+    var deadline = Date.now() + 30000;
+    (function poll() {
+      if (hookArticle() || Date.now() > deadline) {
+        watching = false;
+        return;
+      }
+      requestAnimationFrame(poll);
+    })();
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     addButton();
     var frame = document.getElementById('content_iframe');
-    if (frame) frame.addEventListener('load', applyToArticle);
+    if (frame) {
+      // Fallback for navigations the watcher missed; a no-op for hooked pages.
+      frame.addEventListener('load', function () {
+        if (!hookArticle()) applyToArticle();
+      });
+      watchForArticle();
+    }
     apply();
   });
 

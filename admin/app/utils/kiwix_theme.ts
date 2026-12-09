@@ -4,7 +4,7 @@ import { KIWIX_THEME_ENV, KIWIX_THEME_ENV_NAME } from '../../constants/kiwix.js'
 
 /** Bundled into the image from install/kiwix-theme (see Dockerfile). */
 export const KIWIX_THEME_ASSET_DIR = 'assets/kiwix-theme'
-export const KIWIX_THEME_FILES = ['polyfills.js', 'resources.txt'] as const
+export const KIWIX_THEME_FILES = ['polyfills.js', 'resources.list'] as const
 
 /**
  * Copy the bundled Kiwix theme files into `destDir`, rewriting only files whose content

@@ -9,6 +9,7 @@ import {
   syncKiwixTheme,
   withKiwixThemeEnv,
 } from '../../app/utils/kiwix_theme.js'
+import { determineFileType } from '../../app/utils/fs.js'
 import { KIWIX_THEME_DIR_NAME, KIWIX_THEME_ENV } from '../../constants/kiwix.js'
 
 // install/kiwix-theme is what the Dockerfile copies to /app/assets/kiwix-theme.
@@ -45,6 +46,14 @@ test('syncKiwixTheme rewrites only files that changed', async () => {
   })
 })
 
+// The theme folder lives under storage/zim, which "Scan storage" walks for
+// Knowledge Base files. None of the theme files may look like a document.
+test('the theme files are never picked up by the Knowledge Base scan', () => {
+  for (const name of KIWIX_THEME_FILES) {
+    assert.equal(determineFileType(name), 'unknown', name)
+  }
+})
+
 test('withKiwixThemeEnv adds the theme env once', () => {
   const env = withKiwixThemeEnv(['PATH=/usr/bin'])
   assert.deepEqual(env, ['PATH=/usr/bin', KIWIX_THEME_ENV])
@@ -57,10 +66,10 @@ test('withKiwixThemeEnv keeps a customization the user set up themselves', () =>
 })
 
 test('the bundled resource list points Kiwix at the bundled files', async () => {
-  const list = await readFile(join(BUNDLED, 'resources.txt'), 'utf8')
+  const list = await readFile(join(BUNDLED, 'resources.list'), 'utf8')
   assert.equal(
     KIWIX_THEME_ENV,
-    `KIWIX_SERVE_CUSTOMIZED_RESOURCES=/data/${KIWIX_THEME_DIR_NAME}/resources.txt`
+    `KIWIX_SERVE_CUSTOMIZED_RESOURCES=/data/${KIWIX_THEME_DIR_NAME}/resources.list`
   )
   const lines = list.trim().split('\n')
   assert.ok(lines.length > 0)
