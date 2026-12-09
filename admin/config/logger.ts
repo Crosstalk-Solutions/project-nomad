@@ -1,6 +1,7 @@
 import env from '#start/env'
 import app from '@adonisjs/core/services/app'
 import { defineConfig, targets } from '@adonisjs/core/logger'
+import { serializeError } from '../app/utils/log_serializers.js'
 
 const loggerConfig = defineConfig({
   default: 'app',
@@ -14,6 +15,7 @@ const loggerConfig = defineConfig({
       enabled: true,
       name: env.get('APP_NAME'),
       level: env.get('NODE_ENV') === 'production' ? env.get('LOG_LEVEL') : 'debug', // default to 'debug' in non-production envs
+      serializers: { err: serializeError },
       transport: {
         targets:
           targets()
