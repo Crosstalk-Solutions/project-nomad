@@ -81,7 +81,8 @@ export default function MapsManager(props: {
 
   const downloadGlobalMap = useMutation({
     mutationFn: () => api.downloadGlobalMap(),
-    onSuccess: () => {
+    onSuccess: (res) => {
+      if (!res) return // failed; api already showed an error
       invalidateDownloads()
       addNotification({
         type: 'success',
@@ -127,7 +128,8 @@ export default function MapsManager(props: {
 
   async function downloadCollection(record: CollectionWithStatus) {
     try {
-      await api.downloadMapCollection(record.slug)
+      const res = await api.downloadMapCollection(record.slug)
+      if (!res) return // failed; api already showed an error
       invalidateDownloads()
       addNotification({
         type: 'success',
@@ -140,7 +142,8 @@ export default function MapsManager(props: {
 
   async function downloadCustomFile(url: string) {
     try {
-      await api.downloadRemoteMapRegion(url)
+      const res = await api.downloadRemoteMapRegion(url)
+      if (!res) return // failed; api already showed an error
       invalidateDownloads()
       addNotification({
         type: 'success',
