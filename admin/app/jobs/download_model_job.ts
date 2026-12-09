@@ -209,6 +209,11 @@ export class DownloadModelJob {
       }
     }
 
+    // Cancelling a job that never ran leaves its cancel key unconsumed. The jobId
+    // is a hash of the model name, so a re-download within the key's TTL would read
+    // it and cancel itself on its first poll.
+    await (await queue.client).del(this.cancelKey(jobId))
+
     try {
       const job = await queue.add(this.key, params, {
         jobId,
