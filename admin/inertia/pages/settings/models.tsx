@@ -70,6 +70,7 @@ export default function ModelsPage(props: {
       const res = await api.configureRemoteOllama(remoteOllamaUrl || null)
       if (res?.success) {
         addNotification({ message: res.message, type: 'success' })
+        setManageRemoteModels(false) // the server resets it on every URL change
         router.reload()
       }
     } catch (error: any) {
@@ -87,6 +88,7 @@ export default function ModelsPage(props: {
       const res = await api.configureRemoteOllama(null)
       if (res?.success) {
         setRemoteOllamaUrl('')
+        setManageRemoteModels(false)
         addNotification({ message: 'Remote Ollama configuration cleared.', type: 'success' })
         router.reload()
       }
