@@ -419,6 +419,7 @@ export default class OllamaController {
     // the service marked installed. Otherwise fall back to uninstalled.
     if (!remoteUrl || remoteUrl.trim() === '') {
       await KVStore.clearValue('ai.remoteOllamaUrl')
+      await KVStore.clearValue('ai.manageRemoteModels')
       const hasLocalContainer = await this._startLocalOllamaContainerIfExists()
       ollamaService.installed = hasLocalContainer
       ollamaService.installation_status = 'idle'
@@ -460,6 +461,8 @@ export default class OllamaController {
 
     // Save remote URL and mark service as installed
     await KVStore.setValue('ai.remoteOllamaUrl', remoteUrl.trim())
+    // #1699: consent to manage models was given for the old server, not this one
+    await KVStore.clearValue('ai.manageRemoteModels')
     ollamaService.installed = true
     ollamaService.installation_status = 'idle'
     await ollamaService.save()

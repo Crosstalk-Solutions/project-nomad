@@ -29,6 +29,7 @@ import type {
   RunEnvironmentInfo,
 } from '../../types/benchmark.js'
 import KVStore from '#models/kv_store'
+import { remoteModelsProtected } from '../utils/remote_models.js'
 import { normalizeArchitecture, deriveOsName } from '../utils/platform_metadata.js'
 import { isUnresolvedGpuModel } from '../utils/gpu_model.js'
 import { getFreeBytes } from '../utils/image_disk_preflight.js'
@@ -1168,6 +1169,12 @@ export class BenchmarkService {
    * optimization must never block the benchmark itself.
    */
   private async _unloadResidentModels(ollamaAPIURL: string): Promise<void> {
+    // #1699: on a shared remote server the loaded models may belong to other programs
+    const remoteUrl = await KVStore.getValue('ai.remoteOllamaUrl')
+    if (remoteModelsProtected(remoteUrl, await KVStore.getValue('ai.manageRemoteModels'))) {
+      logger.info('[BenchmarkService] Remote AI server: not evicting models other programs may be using')
+      return
+    }
     try {
       const ps = await axios.get(`${ollamaAPIURL}/api/ps`, { timeout: 5000 })
       const loaded: string[] = (ps.data?.models ?? [])
