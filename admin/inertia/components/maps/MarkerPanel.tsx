@@ -16,7 +16,8 @@ interface MarkerPanelProps {
   markers: MapMarker[]
   onDelete: (id: number) => void
   onFlyTo: (longitude: number, latitude: number) => void
-  onSelect: (id: number | null) => void
+  /** Returns false when the user keeps their unsaved pin edits instead. */
+  onSelect: (id: number | null) => boolean
   onToggleVisibility: (id: number, visible: boolean) => void
   selectedMarkerId: number | null
 }
@@ -191,7 +192,7 @@ export default function MarkerPanel({
         <button
           type="button"
           onClick={() => {
-            onSelect(marker.id)
+            if (!onSelect(marker.id)) return
             onFlyTo(marker.longitude, marker.latitude)
           }}
           className="min-w-0 flex-1 text-left"
@@ -241,8 +242,8 @@ export default function MarkerPanel({
               // Show the user what they are about to lose before asking. A pin
               // is a place, and its name alone ("Well", "Cache") is not enough
               // to tell two apart -- so fly to it and select it, then confirm.
+              if (!onSelect(marker.id)) return
               setPendingDeleteId(marker.id)
-              onSelect(marker.id)
               onFlyTo(marker.longitude, marker.latitude)
             }}
             className="shrink-0 rounded p-1 text-text-muted opacity-0 transition-all hover:bg-surface-secondary hover:text-desert-red group-hover:opacity-100"

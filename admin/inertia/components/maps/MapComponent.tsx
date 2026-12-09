@@ -322,6 +322,21 @@ export default function MapComponent({
   )
 
 
+  // Selecting from the Pins panel goes through the same unsaved-changes guard as clicking a pin.
+  const handleSelectMarker = useCallback(
+    (id: number | null) => {
+      if (!confirmDiscardMarkerChanges()) return false
+
+      setSelectedMarkerId(id)
+      setPlacingMarker(null)
+      setEditingMarkerId(null)
+      setHasUnsavedMarkerChanges(false)
+      setTargetIndicator(null)
+      return true
+    },
+    [confirmDiscardMarkerChanges]
+  )
+
   const handleFlyTo = useCallback((longitude: number, latitude: number) => {
     setTargetIndicator(null)
     mapRef.current?.flyTo({ center: [longitude, latitude], zoom: 12, duration: 1500 })
@@ -550,7 +565,7 @@ export default function MapComponent({
           markers={markers}
           onDelete={handleDeleteMarker}
           onFlyTo={handleFlyTo}
-          onSelect={setSelectedMarkerId}
+          onSelect={handleSelectMarker}
           selectedMarkerId={selectedMarkerId}
           onToggleVisibility={(id, visible) => updateMarker(id, { visible })}
         />
