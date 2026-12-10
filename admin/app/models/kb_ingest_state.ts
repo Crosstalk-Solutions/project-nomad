@@ -34,6 +34,12 @@ export default class KbIngestState extends BaseModel {
   @column()
   declare active: boolean
 
+  // ZIM entries left out of the index as translations into languages the
+  // archive does not declare (#1453). Explains a chunk count far below what
+  // the file's size suggests.
+  @column()
+  declare other_language_skipped: number
+
   @column()
   declare last_error: string | null
 
@@ -50,10 +56,16 @@ export default class KbIngestState extends BaseModel {
     )
   }
 
-  static async markIndexed(filePath: string, chunksEmbedded: number, collection?: string): Promise<void> {
+  static async markIndexed(
+    filePath: string,
+    chunksEmbedded: number,
+    collection?: string,
+    otherLanguageSkipped: number = 0
+  ): Promise<void> {
     const row = await this.getOrCreate(filePath, collection)
     row.state = 'indexed'
     row.chunks_embedded = chunksEmbedded
+    row.other_language_skipped = otherLanguageSkipped
     row.last_error = null
     if (collection) row.collection = collection
     await row.save()

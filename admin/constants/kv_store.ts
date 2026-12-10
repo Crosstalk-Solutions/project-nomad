@@ -22,6 +22,7 @@ export const SETTINGS_KEYS: KVStoreKey[] = [
     'rag.enabled',
     'rag.minRelevance',
     'rag.relevanceCheck',
+    'rag.indexAllLanguages',
     'autoUpdate.enabled',
     'autoUpdate.windowStart',
     'autoUpdate.windowEnd',
