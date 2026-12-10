@@ -173,12 +173,10 @@ test.group('mapDrugLabelRecord', () => {
     }
     const row = mapDrugLabelRecord(record)!
     // The two elements are joined with \n\n, then the whole result trimmed.
-    // Individual elements may have internal whitespace but the join/trim
-    // removes leading/trailing blank lines from the whole blob.
-    assert.isNotNull(row.warnings)
-    assert.isFalse(row.warnings!.startsWith('\n'))
-    assert.isFalse(row.warnings!.endsWith('\n'))
-    assert.include(row.warnings!, '  Risk of bleeding.  \n\n\n\nDo not crush.')
+    // Individual elements keep their internal whitespace, but the trim removes
+    // leading/trailing whitespace from the whole blob, including the first
+    // element's leading spaces.
+    assert.equal(row.warnings, 'Risk of bleeding.  \n\n\n\nDo not crush.')
   })
 
   // Case 10: over-long set_id (> 64) → null (the idempotency key can't be truncated)
