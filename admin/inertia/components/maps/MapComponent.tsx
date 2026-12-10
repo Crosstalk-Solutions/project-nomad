@@ -363,7 +363,6 @@ export default function MapComponent({
       >
         <Map
           ref={mapRef}
-          reuseMaps
           style={{ width: '100%', height: '100vh' }}
           cursor={isDraggingMap ? 'grabbing' : 'crosshair'}
           mapStyle={`${window.location.protocol}//${window.location.hostname}:${window.location.port}/api/maps/styles`}
