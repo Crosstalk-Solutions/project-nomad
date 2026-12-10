@@ -970,12 +970,13 @@ export class MapService implements IMapService {
 
     await deleteFileIfExists(fullPath)
 
-    // Clean up InstalledResource entry
+    // Clean up InstalledResource entry, only if it's for this version (another may still be on disk)
     const parsed = CollectionManifestService.parseMapFilename(fileName)
     if (parsed) {
       await InstalledResource.query()
         .where('resource_id', parsed.resource_id)
         .where('resource_type', 'map')
+        .where('version', parsed.version)
         .delete()
       logger.info(`[MapService] Deleted InstalledResource entry for: ${parsed.resource_id}`)
     }
