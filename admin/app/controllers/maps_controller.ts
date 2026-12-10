@@ -36,10 +36,20 @@ export default class MapsController {
     })
   }
 
-  async downloadBaseAssets({ request }: HttpContext) {
+  async downloadBaseAssets({ request, response }: HttpContext) {
     const payload = await request.validateUsing(remoteDownloadValidatorOptional)
-    if (payload.url) assertNotPrivateUrl(payload.url)
-    await this.mapService.downloadBaseAssets(payload.url)
+    if (payload.url) {
+      assertNotPrivateUrl(payload.url)
+      await this.mapService.downloadBaseAssets(payload.url)
+      return { success: true }
+    }
+    // Join a download already started by a page load or easy setup instead of
+    // starting a second one that writes the same temp file.
+    if (!(await this.mapService.ensureBaseAssets())) {
+      return response.status(500).send({
+        message: 'Base map assets could not be downloaded. Please check your connection and try again.',
+      })
+    }
     return { success: true }
   }
 
