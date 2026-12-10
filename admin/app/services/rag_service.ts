@@ -48,7 +48,7 @@ import type { KbIngestStateValue } from '../../types/kb_ingest_state.js'
 import { ZIMExtractionService } from './zim_extraction_service.js'
 import { chunkTextHash, dedupeZimChunks } from '../utils/zim_chunk_dedupe.js'
 import { ZIM_BATCH_SIZE } from '../../constants/zim_extraction.js'
-import { hasMoreArticleBatches } from '../utils/zim_batch_decision.js'
+import { hasMoreArticleBatches, zimBatchEmbedFailed } from '../utils/zim_batch_decision.js'
 import { EMBEDDING_MODEL_NAME } from '../../constants/ollama.js'
 import {
   ProcessAndEmbedFileResponse,
@@ -660,6 +660,7 @@ export class RagService {
 
     // Process each chunk individually with its metadata
     let totalChunks = 0
+    let failedChunks = 0
     for (let i = 0; i < kept.length; i++) {
       const { chunk: zimChunk, hash: textHash } = kept[i]
       const result = await this.embedAndStoreText(zimChunk.text, {
@@ -697,10 +698,27 @@ export class RagService {
 
       if (result) {
         totalChunks += result.chunks
+      } else {
+        failedChunks++
       }
 
       if (onProgress) {
         await onProgress(((i + 1) / kept.length) * 100)
+      }
+    }
+
+    // Every chunk failing means the embedding backend is unusable, not that the
+    // batch was empty. Fail the batch so EmbedFileJob retries it in place instead
+    // of advancing through the archive and marking it indexed with 0 chunks (#1683).
+    // Only chunks that survived dedupe were attempted: a batch of nothing but
+    // already-stored duplicates is not a failure.
+    if (zimBatchEmbedFailed({ chunksAttempted: kept.length, chunksFailed: failedChunks })) {
+      return {
+        success: false,
+        message:
+          `None of the ${kept.length} chunks in this batch could be embedded. ` +
+          `Check that the embedding model (${EMBEDDING_MODEL_NAME}) is available on the AI host; ` +
+          'the underlying error is logged above.',
       }
     }
 
