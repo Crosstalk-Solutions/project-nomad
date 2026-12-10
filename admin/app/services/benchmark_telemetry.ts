@@ -2,6 +2,11 @@ import transmit from '@adonisjs/transmit/services/main'
 import si from 'systeminformation'
 import logger from '@adonisjs/core/services/logger'
 import { BROADCAST_CHANNELS } from '../../constants/broadcast.js'
+import {
+  computeDiskRates,
+  readPhysicalDiskCounters,
+  type DiskCounters,
+} from '../utils/disk_throughput.js'
 import type { BenchmarkStatus, BenchmarkTelemetry } from '../../types/benchmark.js'
 
 const SAMPLE_INTERVAL_MS = 1000
@@ -12,8 +17,10 @@ const SAMPLE_INTERVAL_MS = 1000
  * runs in the orchestration process, never inside the sysbench container, so it
  * cannot influence the scored numbers.
  *
- * Signals come from `systeminformation`, which reads the host's /proc and /sys
- * (not namespaced for these counters), so this works from inside a container too.
+ * CPU/temperature come from `systeminformation`, which reads the host's /proc and /sys
+ * (not namespaced for these counters), so this works from inside a container too. Disk
+ * throughput is read from /sys/block/<dev>/stat because `fsStats()` only sees mounted
+ * devices and reports nothing inside the container.
  * Temperature legitimately isn't available on every host (VMs, some hwmon-less
  * boards) and is reported as null rather than faked.
  */
@@ -25,6 +32,7 @@ export class BenchmarkTelemetrySampler {
   private stageMetric: BenchmarkTelemetry['stage_metric'] | undefined
   private gpu: BenchmarkTelemetry['gpu'] | undefined
   private sampling = false
+  private lastDisk: { counters: DiskCounters; at: number } | null = null
 
   constructor(benchmarkId: string | null) {
     this.benchmarkId = benchmarkId
@@ -69,17 +77,42 @@ export class BenchmarkTelemetrySampler {
     if (this.sampling) return
     this.sampling = true
     try {
-      const [load, temp, fs] = await Promise.all([
+      const [load, temp, fs, diskCounters] = await Promise.all([
         si.currentLoad().catch(() => null),
         si.cpuTemperature().catch(() => null),
         si.fsStats().catch(() => null),
+        readPhysicalDiskCounters().catch(() => null),
       ])
 
       const overall = load ? Math.max(0, Math.round(load.currentLoad)) : 0
       const perCore = load?.cpus?.map((c) => Math.max(0, Math.round(c.load))) ?? []
       const tempC = temp && typeof temp.main === 'number' && temp.main > 0 ? Math.round(temp.main) : null
-      const readMb = fs && typeof fs.rx_sec === 'number' && fs.rx_sec >= 0 ? Number((fs.rx_sec / 1e6).toFixed(1)) : 0
-      const writeMb = fs && typeof fs.wx_sec === 'number' && fs.wx_sec >= 0 ? Number((fs.wx_sec / 1e6).toFixed(1)) : 0
+      // Prefer the kernel's per-disk counters: inside the admin container
+      // systeminformation's fsStats() finds no mounted block devices and reports null.
+      // Fall back to fsStats() when /sys/block isn't readable.
+      const now = Date.now()
+      let readBps: number | null = null
+      let writeBps: number | null = null
+      if (diskCounters) {
+        if (this.lastDisk) {
+          const rates = computeDiskRates(
+            this.lastDisk.counters,
+            diskCounters,
+            now - this.lastDisk.at
+          )
+          if (rates) {
+            readBps = rates.readBytesPerSec
+            writeBps = rates.writeBytesPerSec
+          }
+        }
+        this.lastDisk = { counters: diskCounters, at: now }
+      } else {
+        this.lastDisk = null
+        readBps = fs && typeof fs.rx_sec === 'number' && fs.rx_sec >= 0 ? fs.rx_sec : null
+        writeBps = fs && typeof fs.wx_sec === 'number' && fs.wx_sec >= 0 ? fs.wx_sec : null
+      }
+      const readMb = readBps !== null ? Number((readBps / 1e6).toFixed(1)) : 0
+      const writeMb = writeBps !== null ? Number((writeBps / 1e6).toFixed(1)) : 0
 
       const payload: BenchmarkTelemetry = {
         benchmark_id: this.benchmarkId,
