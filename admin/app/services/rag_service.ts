@@ -30,6 +30,7 @@ import { decideOrphans } from '../utils/kb_orphan_decision.js'
 import { decideContentReindex, type ReindexOutcome } from '../utils/content_reindex_decision.js'
 import KbRatioRegistry from '#models/kb_ratio_registry'
 import { decideWarnings } from '../utils/kb_warning_decision.js'
+import { buildKbSearchFilter } from '../utils/kb_search_filter.js'
 import type { FileWarning, FileWarningsResult, RetrievalFloorStats, RetrievalStages, StoredFileInfo } from '../../types/rag.js'
 import { applyRelevanceFloor } from '../utils/misc.js'
 import { KB_EVAL_COLLECTION } from '../../constants/kb_collections.js'
@@ -193,17 +194,6 @@ export class RagService {
       await this.qdrant!.createPayloadIndex(collectionName, {
         field_name: 'text_hash',
         field_schema: 'keyword',
-      })
-
-      // Backfill: stamp `active: true` on any point that predates this field.
-      // `is_empty` (not a match-all filter) means this only ever touches points
-      // that have never been explicitly set, so re-running this on every boot
-      // can never clobber a user's explicit toggle-off. This is data hygiene
-      // only — search correctness never depends on it having run (see the
-      // must_not filter in searchSimilarDocuments).
-      await this.qdrant!.setPayload(collectionName, {
-        payload: { active: true },
-        filter: { must: [{ is_empty: { key: 'active' } }] },
       })
 
       // Only memoize after every step succeeded, so a partial failure is retried
@@ -465,12 +455,6 @@ export class RagService {
       const sanitizedSource =
         typeof metadata.source === 'string' ? this.sanitizeText(metadata.source) : 'unknown'
 
-      // Preserve an existing file's active/inactive toggle across re-ingestion
-      // (retries, force re-embeds, replaced-content reindexing, etc.) instead of
-      // resetting it to active on every write. A genuinely new file (no row yet)
-      // still defaults to active.
-      const active = await this._readActiveFlag(sanitizedSource)
-
       const points = chunks.map((chunkText, index) => {
         // Sanitize text to prevent JSON encoding errors
         const sanitizedText = this.sanitizeText(chunkText)
@@ -508,25 +492,11 @@ export class RagService {
             char_count: sanitizedText.length,
             created_at: timestamp,
             source: sanitizedSource,
-            active,
           },
         }
       })
 
       await this.qdrant!.upsert(RagService.CONTENT_COLLECTION_NAME, { points })
-
-      // A toggle can land between the read above and the upsert, and its
-      // setPayload then misses these points. The toggles write the row before
-      // Qdrant, so re-reading after the upsert closes the gap: either this read
-      // sees the new value, or the toggle's setPayload runs after the upsert and
-      // covers these points itself.
-      const currentActive = await this._readActiveFlag(sanitizedSource)
-      if (currentActive !== active) {
-        await this.qdrant!.setPayload(RagService.CONTENT_COLLECTION_NAME, {
-          payload: { active: currentActive },
-          points: points.map((p) => p.id),
-        })
-      }
 
       logger.debug(`[RAG] Successfully embedded and stored ${chunks.length} chunks`)
       logger.debug(`[RAG] First chunk preview: "${chunks[0].substring(0, 100)}..."`)
@@ -1065,18 +1035,14 @@ export class RagService {
         `[RAG] Searching for top ${searchLimit} semantic matches (threshold: ${scoreThreshold})`
       )
 
+      const inactiveSources = await this._getInactiveSources()
+
       const searchResults = await this.qdrant!.search(RagService.CONTENT_COLLECTION_NAME, {
         vector: response.embeddings[0],
         limit: searchLimit,
         score_threshold: scoreThreshold,
         with_payload: true,
-        filter: {
-          // Denylist, not allowlist: a point with no `active` field at all
-          // (not yet backfilled) must still be found by default. Search
-          // correctness must never depend on the backfill's timing.
-          must_not: [{ key: 'active', match: { value: false } }],
-          ...(collection ? { must: [{ key: 'collection', match: { value: collection } }] } : {}),
-        },
+        filter: buildKbSearchFilter(inactiveSources, collection),
       })
 
       logger.debug(`[RAG] Found ${searchResults.length} results above threshold ${scoreThreshold}`)
@@ -1521,15 +1487,10 @@ export class RagService {
   }
 
   /**
-   * Toggle a file's active (searchable) state. Writes the KbIngestState row,
-   * then updates the `active` payload field on every existing Qdrant point for
-   * this source in place — no deletion or re-embedding, so this is instant in
-   * either direction. Vectors stay in Qdrant permanently either way; only
-   * `searchSimilarDocuments()`'s query-time filter is affected. See #1119.
-   *
-   * The row goes first so an in-flight embedAndStoreText() call always ends up
-   * with the right value: its post-upsert re-read either sees this write, or
-   * the setPayload below runs after its upsert and covers the new points.
+   * Toggle a file's active (searchable) state. Writes only the KbIngestState
+   * row (one tiny UPDATE), so it is instant regardless of how many points the
+   * source has. searchSimilarDocuments() reads the inactive sources from the
+   * table and excludes them at query time. Vectors are never touched.
    */
   public async setFileActive(
     source: string,
@@ -1549,7 +1510,6 @@ export class RagService {
       // scanner backfills it: `indexed` when chunks exist, so the file doesn't
       // regress to pending_decision and get re-dispatched.
       let row = await KbIngestState.query().where('file_path', source).first()
-      const previousActive = row ? Boolean(row.active) : true
       if (!row) {
         const { count } = await this.qdrant!.count(RagService.CONTENT_COLLECTION_NAME, {
           filter: { must: [{ key: 'source', match: { value: source } }] },
@@ -1569,18 +1529,6 @@ export class RagService {
       row.active = active
       await row.save()
 
-      try {
-        await this.qdrant!.setPayload(RagService.CONTENT_COLLECTION_NAME, {
-          payload: { active },
-          filter: { must: [{ key: 'source', match: { value: source } }] },
-        })
-      } catch (error) {
-        // Put the row back so the panel keeps showing what retrieval does.
-        row.active = previousActive
-        await row.save()
-        throw error
-      }
-
       return { success: true, message: active ? 'File is now active.' : 'File is now inactive.' }
     } catch (error) {
       logger.error({ err: error }, '[RAG] Error updating file active state')
@@ -1589,13 +1537,17 @@ export class RagService {
   }
 
   /**
-   * A source's active flag as a real boolean. MySQL returns tinyint(1) as 0/1,
-   * and a raw 0 stamped into a Qdrant payload slips past the
-   * `must_not: active == false` search filter. A source with no row is active.
+   * Sources the user has switched off, read from the state table at query time.
+   * A source with no row is active.
    */
-  private async _readActiveFlag(source: string): Promise<boolean> {
-    const row = await KbIngestState.query().where('file_path', source).first()
-    return row ? Boolean(row.active) : true
+  private async _getInactiveSources(): Promise<string[]> {
+    try {
+      const rows = await KbIngestState.query().where('active', false).select('file_path')
+      return rows.map((r) => r.file_path)
+    } catch (error) {
+      logger.warn({ err: error }, '[RAG] Could not read inactive sources; searching all')
+      return []
+    }
   }
 
   /**
@@ -1626,31 +1578,11 @@ export class RagService {
           ? KbIngestState.query().whereNull('collection')
           : KbIngestState.query().where('collection', collection)
 
-      const collectionFilterClause =
-        collection === null
-          ? { is_empty: { key: 'collection' } }
-          : { key: 'collection', match: { value: collection } }
-
-      // Rows before Qdrant, for the same reason as setFileActive(). Only rows
-      // that change are touched, so a failed setPayload can restore exactly
-      // those without flipping files that already held the target value.
       const changedPaths = (
         await collectionQuery().where('active', !active).select('file_path')
       ).map((r) => r.file_path)
       const affectedCount = changedPaths.length
       await collectionQuery().update({ active })
-
-      try {
-        await this.qdrant!.setPayload(RagService.CONTENT_COLLECTION_NAME, {
-          payload: { active },
-          filter: { must: [collectionFilterClause] },
-        })
-      } catch (error) {
-        if (changedPaths.length > 0) {
-          await KbIngestState.query().whereIn('file_path', changedPaths).update({ active: !active })
-        }
-        throw error
-      }
 
       const label = collection ?? 'Uncategorized'
       const verb = active ? 'Turned on' : 'Turned off'
