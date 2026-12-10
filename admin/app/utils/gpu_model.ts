@@ -79,6 +79,11 @@ export function isUnresolvedGpuModel(model: string): boolean {
   // These are Microsoft's own placeholder adapter names and appear nowhere
   // outside a Windows/WSL graphics stack, so this cannot reject a real product
   // name on a native Linux host.
-  if (/^microsoft basic (render driver|display adapter)$/i.test(s)) return true
+  //
+  // The "Microsoft" prefix is optional: lspci prints "Microsoft Corporation
+  // Basic Render Driver" and si.graphics() splits that into vendor "Microsoft
+  // Corporation" and model "Basic Render Driver", so the model reaches us
+  // without it (#1676).
+  if (/^(microsoft )?basic (render driver|display adapter)$/i.test(s)) return true
   return false
 }
