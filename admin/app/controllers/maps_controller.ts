@@ -175,8 +175,9 @@ export default class MapsController {
 
     const forwardedProto = request.headers()['x-forwarded-proto'];
 
+    // Chained proxies send a list ("https, http"); the first entry is the client's.
     const protocol: string = forwardedProto
-      ? (typeof forwardedProto === 'string' ? forwardedProto : request.protocol())
+      ? (typeof forwardedProto === 'string' ? forwardedProto.split(',')[0].trim() : request.protocol())
       : request.protocol();
 
     const styles = await this.mapService.generateStylesJSON(request.host(), protocol)
