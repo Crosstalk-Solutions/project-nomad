@@ -198,7 +198,8 @@ export class MapService implements IMapService {
         filepath,
         timeout: 30000,
         allowedMimeTypes: PMTILES_MIME_TYPES,
-        forceNew: true,
+        // forceNew: false so retries resume partial downloads
+        forceNew: false,
         filetype: 'map',
         title: (resource as any).title || undefined,
         resourceMetadata: {
@@ -315,7 +316,8 @@ export class MapService implements IMapService {
       filepath,
       timeout: 30000,
       allowedMimeTypes: PMTILES_MIME_TYPES,
-      forceNew: true,
+      // forceNew: false so retries resume partial downloads
+      forceNew: false,
       filetype: 'map',
       resourceMetadata,
     })

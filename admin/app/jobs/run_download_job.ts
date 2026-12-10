@@ -137,7 +137,7 @@ export class RunDownloadJob {
           })
           lastKnownProgress = { downloadedBytes: progress.downloadedBytes, totalBytes: progress.totalBytes }
         },
-        async onComplete(url) {
+        async onComplete(url, _path, { alreadyComplete }) {
           // The previous file recorded for this resource (if any). Hoisted out of
           // the metadata block below so the ZIM branch can decide whether this
           // download is a content UPDATE (replacing a prior file) vs a fresh
@@ -240,8 +240,9 @@ export class RunDownloadJob {
               // Only touch the knowledge base if AI Assistant (Ollama) is installed.
               // skip_embedding opts a ZIM out entirely — Creator Pack video ZIMs are
               // media galleries, not text, so they must never be embedded or KB-reconciled.
+              // An alreadyComplete file was indexed when it first finished; don't index it again.
               const ollamaUrl = await dockerService.getServiceURL('nomad_ollama')
-              if (ollamaUrl && !resourceMetadata?.skip_embedding) {
+              if (ollamaUrl && !resourceMetadata?.skip_embedding && !alreadyComplete) {
                 // A content UPDATE replaces a prior file at a DIFFERENT path
                 // (version is in the filename). A fresh install has no prior row;
                 // a same-version re-download keeps the same path. The two cases
