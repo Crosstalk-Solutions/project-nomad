@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+readonly completed_marker=/var/lib/nomad-firstboot/completed
+
+echo
+if [[ ! -e "$completed_marker" ]]; then
+  echo "Project NOMAD setup has not completed."
+  echo "To retry the installer, run: sudo systemctl start nomad-firstboot.service"
+  exit 0
+fi
+
+local_ip_address=""
+if route_output="$(ip -4 route get 1.1.1.1 2>/dev/null)"; then
+  local_ip_address="$(
+    awk '{ for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit } }' \
+      <<<"$route_output"
+  )"
+fi
+if [[ -z "$local_ip_address" ]]; then
+  if address_output="$(ip -4 -o addr show scope global 2>/dev/null)"; then
+    local_ip_address="$(
+      awk '$2 !~ /^(docker0|br-|veth)/ { sub(/\/.*/, "", $4); print $4; exit }' \
+        <<<"$address_output"
+    )"
+  fi
+fi
+
+echo "Project NOMAD dashboard"
+if [[ -n "$local_ip_address" ]]; then
+  echo "  http://${local_ip_address}:8080"
+  echo "Open this URL in a browser on this server or another device on the same local network."
+else
+  echo "  No network IPv4 address is available yet; connect the server and check with: hostname -I"
+fi
+echo "The address may change when your router renews DHCP; a DHCP reservation can keep it stable."

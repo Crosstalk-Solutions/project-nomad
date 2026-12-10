@@ -1,0 +1,24 @@
+[Unit]
+Description=Interactive Project NOMAD first-boot installation
+Wants=network-online.target
+After=network-online.target
+Before=getty@tty1.service
+Conflicts=getty@tty1.service
+ConditionPathExists=!/var/lib/nomad-firstboot/completed
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/libexec/nomad-firstboot.sh
+ExecStopPost=/usr/local/libexec/nomad-firstboot-restore-console.sh
+Restart=on-failure
+RestartSec=30s
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+
+[Install]
+WantedBy=multi-user.target
