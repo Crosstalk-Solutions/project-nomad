@@ -24,6 +24,27 @@ export default class KiwixMigrationProvider {
         const { DockerService } = await import('#services/docker_service')
         const { KiwixLibraryService } = await import('#services/kiwix_library_service')
 
+        // Information Library dark mode: keep the theme files Kiwix serves up to date with
+        // this image. Done whether or not Kiwix is installed, so a fresh install finds them.
+        try {
+          const { join } = await import('node:path')
+          const { syncKiwixTheme, KIWIX_THEME_ASSET_DIR } =
+            await import('../app/utils/kiwix_theme.js')
+          const { ZIM_STORAGE_PATH } = await import('../app/utils/fs.js')
+          const { KIWIX_THEME_DIR_NAME } = await import('../constants/kiwix.js')
+          const written = await syncKiwixTheme(
+            join(process.cwd(), KIWIX_THEME_ASSET_DIR),
+            join(process.cwd(), ZIM_STORAGE_PATH, KIWIX_THEME_DIR_NAME)
+          )
+          if (written.length) {
+            logger.info(`[KiwixMigrationProvider] Updated Kiwix theme files: ${written.join(', ')}`)
+          }
+        } catch (err: any) {
+          logger.warn(
+            `[KiwixMigrationProvider] Could not install Kiwix theme files: ${err.message}`
+          )
+        }
+
         const kiwixService = await Service.query()
           .where('service_name', SERVICE_NAMES.KIWIX)
           .first()
