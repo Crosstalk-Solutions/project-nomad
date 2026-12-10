@@ -38,11 +38,16 @@ import { invalidateAssistantNameCache } from '../../config/inertia.js'
 import { invalidateMinRelevanceCache } from '../utils/rag_relevance.js'
 import { invalidateResponseStyleCache } from '../utils/response_style.js'
 import { KiwixLibraryService } from '#services/kiwix_library_service'
+import { buildExternalProbeTargets, isRemoteOllama } from '../utils/external_status.js'
 
 @inject()
 export class SystemService {
   private static appVersion: string | null = null
   private static diskInfoFile = '/storage/nomad-disk-info.json'
+  /** Short-lived cache of HTTP reachability probes for services with no local container. */
+  private static externalProbeCache = new Map<string, { status: string; expiresAt: number }>()
+  private static EXTERNAL_PROBE_TTL_MS = 15_000
+  private static EXTERNAL_PROBE_TIMEOUT_MS = 3_000
 
   constructor(private dockerService: DockerService) {}
 
@@ -330,10 +335,21 @@ export class SystemService {
       return []
     }
 
+    // Services with no local container (remote AI, link tiles) get their status from an HTTP
+    // reachability probe instead of Docker; otherwise they fall through to 'unknown' and the
+    // UI shows a running remote service as "Stopped".
+    const remoteOllamaValue = (await KVStore.getValue('ai.remoteOllamaUrl')) as string | null
+    const remoteOllamaUrl = remoteOllamaValue?.trim() || null
+    const externalStatuses = await this._getExternalStatuses(services, statuses, remoteOllamaUrl)
+    const containerNames = statuses.map((s) => s.service_name)
+
     const toReturn: ServiceSlim[] = []
 
     for (const service of services) {
-      const status = statuses.find((s) => s.service_name === service.service_name)
+      const external = externalStatuses.get(service.service_name)
+      const status = external
+        ? { status: external }
+        : statuses.find((s) => s.service_name === service.service_name)
       toReturn.push({
         id: service.id,
         service_name: service.service_name,
@@ -356,10 +372,65 @@ export class SystemService {
         is_link_tile: service.is_link_tile,
         link_color: service.link_color,
         category: service.category,
+        is_remote: isRemoteOllama(service.service_name, containerNames, remoteOllamaUrl),
       })
     }
 
     return toReturn
+  }
+
+  /**
+   * Status for installed services that have no local container (remote AI Assistant, link
+   * tiles): 'running' when the endpoint answers, 'unreachable' when it does not. Probes run in
+   * parallel with a short timeout and are cached briefly, so the Supply Depot page never waits
+   * on a dead host for more than one timeout.
+   */
+  private async _getExternalStatuses(
+    services: Service[],
+    statuses: { service_name: string; status: string }[],
+    remoteOllamaUrl: string | null
+  ): Promise<Map<string, string>> {
+    const targets = buildExternalProbeTargets(
+      services,
+      statuses.map((s) => s.service_name),
+      remoteOllamaUrl
+    )
+    const results = await Promise.all(
+      targets.map(async (t) => [t.serviceName, await this._probeUrls(t.urls, t.okStatus)] as const)
+    )
+    return new Map(results)
+  }
+
+  private async _probeUrls(urls: string[], okStatus: (code: number) => boolean): Promise<string> {
+    const cacheKey = urls.join('|')
+    const cached = SystemService.externalProbeCache.get(cacheKey)
+    if (cached && cached.expiresAt > Date.now()) return cached.status
+
+    let status = 'unreachable'
+    for (const url of urls) {
+      try {
+        const res = await axios.get(url, {
+          timeout: SystemService.EXTERNAL_PROBE_TIMEOUT_MS,
+          validateStatus: () => true,
+          maxRedirects: 3,
+          // Only reachability matters; don't buffer large bodies.
+          maxContentLength: 1024 * 1024,
+          responseType: 'text',
+        })
+        if (okStatus(res.status)) {
+          status = 'running'
+          break
+        }
+      } catch {
+        // Connection refused / timeout / DNS failure: try the next URL.
+      }
+    }
+
+    SystemService.externalProbeCache.set(cacheKey, {
+      status,
+      expiresAt: Date.now() + SystemService.EXTERNAL_PROBE_TTL_MS,
+    })
+    return status
   }
 
   static getAppVersion(): string {

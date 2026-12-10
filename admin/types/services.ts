@@ -22,4 +22,8 @@ export type ServiceSlim = Pick<
   | 'is_link_tile'
   | 'link_color'
   | 'category'
-> & { status?: string }
+> & {
+  status?: string
+  /** AI Assistant served by ai.remoteOllamaUrl instead of a local container. */
+  is_remote?: boolean
+}

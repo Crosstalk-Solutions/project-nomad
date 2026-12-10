@@ -7,6 +7,8 @@ import logger from '@adonisjs/core/services/logger'
 import transmit from '@adonisjs/transmit/services/main'
 import { BROADCAST_CHANNELS } from '../../constants/broadcast.js'
 import { DateTime } from 'luxon'
+import KVStore from '#models/kv_store'
+import { SERVICE_NAMES } from '../../constants/service_names.js'
 
 export class CheckServiceUpdatesJob {
   static get queue() {
@@ -29,7 +31,30 @@ export class CheckServiceUpdatesJob {
     const installedServices = await Service.query().where('installed', true)
     let updatesFound = 0
 
+    // When the AI Assistant is served by a remote/custom endpoint there is no local Ollama
+    // image to update, so a registry tag comparison would only produce a misleading
+    // "Update available" badge (and an Update click that pulls a multi-GB image and fails).
+    const remoteOllamaValue = (await KVStore.getValue('ai.remoteOllamaUrl')) as string | null
+    const remoteOllamaUrl = remoteOllamaValue?.trim()
+    let ollamaContainerExists = true
+    if (remoteOllamaUrl) {
+      const containerStatuses = await dockerService.getServicesStatus()
+      ollamaContainerExists = containerStatuses.some((s) => s.service_name === SERVICE_NAMES.OLLAMA)
+    }
+
     for (const service of installedServices) {
+      if (
+        service.service_name === SERVICE_NAMES.OLLAMA &&
+        remoteOllamaUrl &&
+        !ollamaContainerExists
+      ) {
+        if (service.available_update_version) {
+          service.available_update_version = null
+          service.available_update_first_seen_at = null
+          await service.save()
+        }
+        continue
+      }
       try {
         const updates = await registryService.getAvailableUpdates(
           service.container_image,
