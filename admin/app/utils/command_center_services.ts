@@ -1,0 +1,13 @@
+import { SERVICE_NAMES } from '../../constants/service_names.js'
+import type { ServiceSlim } from '../../types/services.js'
+
+export function isCommandCenterServiceVisible(
+  service: Pick<ServiceSlim, 'service_name' | 'status' | 'is_link_tile'>,
+  remoteOllamaConfigured: boolean
+): boolean {
+  return (
+    service.status === 'running' ||
+    Boolean(service.is_link_tile) ||
+    (service.service_name === SERVICE_NAMES.OLLAMA && remoteOllamaConfigured)
+  )
+}
