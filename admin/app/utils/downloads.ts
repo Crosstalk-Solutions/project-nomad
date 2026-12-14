@@ -15,6 +15,7 @@ import {
   formatGiB,
   hasRoomForDownload,
   isMatchingResume,
+  isRetryableDownloadError,
 } from './download_integrity.js'
 import { statfs } from 'fs/promises'
 
@@ -385,8 +386,7 @@ export async function doResumableDownloadWithRetry({
       lastError = error as Error
 
       const isAborted = error.name === 'AbortError' || error.code === 'ABORT_ERR'
-      const isNetworkError =
-        error.code === 'ECONNRESET' || error.code === 'ENOTFOUND' || error.code === 'ETIMEDOUT'
+      const isNetworkError = isRetryableDownloadError(error)
 
       onAttemptError?.(error, attempt)
       if (isAborted) {
