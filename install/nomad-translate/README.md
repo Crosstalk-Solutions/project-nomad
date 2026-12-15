@@ -94,8 +94,9 @@ internet the import used to fail and translation was disabled even with every
 model already on disk
 ([#1673](https://github.com/Crosstalk-Solutions/project-nomad/issues/1673)).
 NOMAD loads models by path from `/models` and never reads those indexes, so
-`engine_check.import_bergamot()` lets the import continue with an empty index
-when the download fails (and gives it a 15 s timeout).
+`engine_check.import_bergamot()` answers both downloads with an empty index.
+The import never touches the network, and a box with internet makes no calls
+to translatelocally.com or object.pouta.csc.fi.
 
 ## Known gaps
 
