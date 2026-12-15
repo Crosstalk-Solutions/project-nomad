@@ -11,13 +11,13 @@ import {
 } from '../../app/utils/remote_models.js'
 
 test('a remote server is protected until managing its models is allowed', () => {
-  assert.equal(remoteModelsProtected('http://192.168.1.20:11434', undefined), true)
-  assert.equal(remoteModelsProtected('http://192.168.1.20:11434', false), true)
-  assert.equal(remoteModelsProtected('http://192.168.1.20:11434', true), false)
-  // NOMAD's own Ollama container: no remote URL configured
+  const remote = { managed: false }
+  assert.equal(remoteModelsProtected(remote, undefined), true)
+  assert.equal(remoteModelsProtected(remote, false), true)
+  assert.equal(remoteModelsProtected(remote, true), false)
+  // NOMAD's own Ollama container, or no AI configured at all
+  assert.equal(remoteModelsProtected({ managed: true }, undefined), false)
   assert.equal(remoteModelsProtected(null, undefined), false)
-  assert.equal(remoteModelsProtected('', undefined), false)
-  assert.equal(remoteModelsProtected('   ', undefined), false)
 })
 
 test('the refusal names the host and never the path, which can carry a token', () => {
