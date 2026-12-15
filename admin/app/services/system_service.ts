@@ -39,11 +39,15 @@ import { invalidateMinRelevanceCache } from '../utils/rag_relevance.js'
 import { invalidateResponseStyleCache } from '../utils/response_style.js'
 import { KiwixLibraryService } from '#services/kiwix_library_service'
 import { resolveAiBackend } from '#services/ai_backend_service'
+import { externalProbeTarget, type ExternalProbeTarget } from '../utils/external_status.js'
+import { assertNotCloudMetadataUrl } from '#validators/common'
 
 @inject()
 export class SystemService {
   private static appVersion: string | null = null
   private static diskInfoFile = '/storage/nomad-disk-info.json'
+  /** Short-lived cache of HTTP reachability probes for services with no local container. */
+  private static externalProbeCache = new Map<string, { up: boolean; expiresAt: number }>()
 
   constructor(private dockerService: DockerService) {}
 
@@ -361,6 +365,57 @@ export class SystemService {
     }
 
     return toReturn
+  }
+
+  /**
+   * Status for rows Docker can't report on (see externalProbeTarget): 'running' when the endpoint
+   * answers, 'unreachable' when it doesn't. Only the Supply Depot shows it, so only that page waits
+   * on the probes; getServices() stays Docker-only for every other caller.
+   */
+  async withExternalStatus(services: ServiceSlim[]): Promise<ServiceSlim[]> {
+    const aiBackend = await resolveAiBackend()
+    return Promise.all(
+      services.map(async (service) => {
+        const target = externalProbeTarget(service, aiBackend)
+        if (!target) return service
+        return {
+          ...service,
+          status: (await SystemService._probeExternal(target)) ? 'running' : 'unreachable',
+          is_remote: service.service_name === SERVICE_NAMES.OLLAMA,
+        }
+      })
+    )
+  }
+
+  /** Probes run in parallel with a short timeout and are cached briefly, so a dead host costs one timeout per TTL. */
+  private static async _probeExternal(target: ExternalProbeTarget): Promise<boolean> {
+    const cacheKey = target.urls.join('|')
+    const cached = SystemService.externalProbeCache.get(cacheKey)
+    if (cached && cached.expiresAt > Date.now()) return cached.up
+
+    let up = false
+    for (const url of target.urls) {
+      try {
+        assertNotCloudMetadataUrl(url)
+        const res = await axios.get(url, {
+          timeout: 3000,
+          maxRedirects: target.maxRedirects,
+          validateStatus: () => true,
+          // Only reachability matters; don't buffer large bodies.
+          maxContentLength: 1024 * 1024,
+          responseType: 'text',
+        })
+        if (target.okStatus(res.status)) {
+          up = true
+          break
+        }
+      } catch {
+        // Refused, timed out, DNS failure or a blocked address: try the next URL.
+      }
+    }
+
+    SystemService.externalProbeCache.set(cacheKey, { up, expiresAt: Date.now() + 15_000 })
+    return up
   }
 
   static getAppVersion(): string {

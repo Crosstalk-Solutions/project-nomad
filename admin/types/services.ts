@@ -22,4 +22,8 @@ export type ServiceSlim = Pick<
   | 'is_link_tile'
   | 'link_color'
   | 'category'
-> & { status?: string }
+> & {
+  status?: string
+  /** AI Assistant served by a server NOMAD doesn't own (ai.remoteOllamaUrl). Set by SystemService.withExternalStatus. */
+  is_remote?: boolean
+}

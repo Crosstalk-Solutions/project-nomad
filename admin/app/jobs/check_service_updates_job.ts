@@ -7,6 +7,8 @@ import logger from '@adonisjs/core/services/logger'
 import transmit from '@adonisjs/transmit/services/main'
 import { BROADCAST_CHANNELS } from '../../constants/broadcast.js'
 import { DateTime } from 'luxon'
+import { resolveAiBackend } from '#services/ai_backend_service'
+import { SERVICE_NAMES } from '../../constants/service_names.js'
 
 export class CheckServiceUpdatesJob {
   static get queue() {
@@ -28,8 +30,18 @@ export class CheckServiceUpdatesJob {
 
     const installedServices = await Service.query().where('installed', true)
     let updatesFound = 0
+    // While a server NOMAD doesn't own serves AI there is no Ollama image of ours to update (#1714).
+    const aiUnmanaged = (await resolveAiBackend())?.managed === false
 
     for (const service of installedServices) {
+      if (aiUnmanaged && service.service_name === SERVICE_NAMES.OLLAMA) {
+        if (service.available_update_version) {
+          service.available_update_version = null
+          service.available_update_first_seen_at = null
+          await service.save()
+        }
+        continue
+      }
       try {
         const updates = await registryService.getAvailableUpdates(
           service.container_image,
