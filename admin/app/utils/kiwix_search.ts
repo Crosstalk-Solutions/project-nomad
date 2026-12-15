@@ -162,7 +162,8 @@ export function buildKiwixMultiBookSearchUrl(params: {
   if (!pattern || names.length === 0) return null
 
   const maxUrlLength = params.maxUrlLength ?? MAX_SEARCH_URL_LENGTH
-  const searchBase = `${params.baseUrl.replace(/\/+$/, '')}/search?`
+  // A Kiwix address copied from the browser carries kiwix-serve's `#lang=...` filter.
+  const searchBase = `${params.baseUrl.replace(/[?#].*$/, '').replace(/\/+$/, '')}/search?`
   const patternParam = `pattern=${encodeURIComponent(pattern)}`
 
   // Add books in the order given (largest first) until the next one would overflow.
