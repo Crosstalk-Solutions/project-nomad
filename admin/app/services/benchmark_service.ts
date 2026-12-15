@@ -29,8 +29,9 @@ import type {
   RunEnvironmentInfo,
 } from '../../types/benchmark.js'
 import KVStore from '#models/kv_store'
-import { remoteModelsProtected } from '../utils/remote_models.js'
+import { remoteModelsProtected, remotePullRefusal } from '../utils/remote_models.js'
 import { resolveAiBackend } from './ai_backend_service.js'
+import type { AiBackend } from '../utils/ai_backend.js'
 import { normalizeArchitecture, deriveOsName } from '../utils/platform_metadata.js'
 import { isUnresolvedGpuModel } from '../utils/gpu_model.js'
 import { getFreeBytes } from '../utils/image_disk_preflight.js'
@@ -1001,7 +1002,7 @@ export class BenchmarkService {
 
       // Check if the benchmark model is available, pull if not
       const ollamaService = new (await import('./ollama_service.js')).OllamaService()
-      const modelResponse = await ollamaService.downloadModel(AI_BENCHMARK_MODEL)
+      const modelResponse = await ollamaService.ensureModel(AI_BENCHMARK_MODEL)
       if (!modelResponse.success) {
         throw new Error(`Model does not exist and failed to download: ${modelResponse.message}`)
       }
@@ -1117,7 +1118,8 @@ export class BenchmarkService {
   }
 
   /**
-   * Fail fast if the AI model will need downloading and there isn't room for it.
+   * Fail fast if the AI model will need downloading and there isn't room for it, or
+   * the download would be refused because the AI server isn't NOMAD's own (#1699).
    *
    * Only relevant on first run: if the model is already pulled, no download happens
    * and we skip the check. Best-effort throughout — if Ollama isn't reachable or free
@@ -1125,21 +1127,29 @@ export class BenchmarkService {
    * error), because a false "insufficient disk" is worse than letting the pull try.
    */
   private async _preflightModelDiskSpace(): Promise<void> {
-    let ollamaAPIURL: string | null = null
+    let backend: AiBackend | null = null
     try {
-      ollamaAPIURL = await this.dockerService.getServiceURL(SERVICE_NAMES.OLLAMA)
+      backend = await resolveAiBackend()
     } catch {
       return // AI stage will report Ollama problems
     }
-    if (!ollamaAPIURL) return
+    if (!backend) return
 
     // If the model is already present, no download → no disk need.
     try {
-      const tags = await axios.get(`${ollamaAPIURL}/api/tags`, { timeout: 5000 })
+      const tags = await axios.get(`${backend.baseUrl}/api/tags`, { timeout: 5000 })
       const models: string[] = (tags.data?.models ?? []).map((m: { name?: string }) => m.name)
       if (models.includes(AI_BENCHMARK_MODEL)) return
     } catch {
       return // can't reach Ollama; let the AI stage handle it
+    }
+
+    if (!backend.managed) {
+      // Refuse now rather than after the system benchmarks. OllamaService.ensureModel refuses the pull itself too.
+      if (remoteModelsProtected(backend, await KVStore.getValue('ai.manageRemoteModels'))) {
+        throw new Error(remotePullRefusal(AI_BENCHMARK_MODEL, backend.baseUrl))
+      }
+      return // the pull lands on that server's disk, which this host can't measure
     }
 
     // Model not cached → a pull is coming. Require headroom on the root FS.
