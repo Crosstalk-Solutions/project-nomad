@@ -7,6 +7,8 @@
  * `ai.manageRemoteModels`. NOMAD's own Ollama container is unaffected.
  */
 
+import type { AiBackend } from './ai_backend.js'
+
 /** A URL's host for messages, never its path or credentials (a path can hold a token). */
 export function remoteHost(url: string): string {
   try {
@@ -16,9 +18,12 @@ export function remoteHost(url: string): string {
   }
 }
 
-/** True when the configured backend is a remote server and managing its models has not been allowed. */
-export function remoteModelsProtected(remoteUrl: unknown, manageRemoteModels: unknown): boolean {
-  return typeof remoteUrl === 'string' && remoteUrl.trim() !== '' && manageRemoteModels !== true
+/** True when a server NOMAD does not own is serving and managing its models has not been allowed. */
+export function remoteModelsProtected(
+  backend: Pick<AiBackend, 'managed'> | null,
+  manageRemoteModels: unknown
+): boolean {
+  return backend?.managed === false && manageRemoteModels !== true
 }
 
 export function remoteDeleteRefusal(modelName: string, remoteUrl: string): string {

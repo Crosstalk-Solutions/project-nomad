@@ -38,6 +38,7 @@ import { invalidateAssistantNameCache } from '../../config/inertia.js'
 import { invalidateMinRelevanceCache } from '../utils/rag_relevance.js'
 import { invalidateResponseStyleCache } from '../utils/response_style.js'
 import { KiwixLibraryService } from '#services/kiwix_library_service'
+import { resolveAiBackend } from '#services/ai_backend_service'
 
 @inject()
 export class SystemService {
@@ -236,9 +237,12 @@ export class SystemService {
     vram: number
   }> | null> {
     try {
-      // If a remote Ollama URL is configured, use it directly without requiring a local container
-      const remoteOllamaUrl = await KVStore.getValue('ai.remoteOllamaUrl')
-      if (!remoteOllamaUrl) {
+      const backend = await resolveAiBackend()
+      if (!backend) {
+        return null
+      }
+      // A remote server is used directly. NOMAD's own container counts only when it runs a custom image.
+      if (backend.managed) {
         const containers = await this.dockerService.docker.listContainers({ all: false })
         const ollamaContainer = containers.find((c) => c.Names.includes(`/${SERVICE_NAMES.OLLAMA}`))
         if (!ollamaContainer) {
@@ -251,10 +255,7 @@ export class SystemService {
         }
       }
 
-      const ollamaUrl = remoteOllamaUrl || (await this.dockerService.getServiceURL(SERVICE_NAMES.OLLAMA))
-      if (!ollamaUrl) {
-        return null
-      }
+      const ollamaUrl = backend.baseUrl
 
       await axios.get(new URL('/api/tags', ollamaUrl).toString(), { timeout: 3000 })
 
@@ -1016,10 +1017,12 @@ export class SystemService {
         if (service.installed) {
           // If marked as installed but container doesn't exist, mark as not installed
           if (!containerExists) {
-            // Exception: remote Ollama is configured without a local container — don't reset it
-            if (service.service_name === SERVICE_NAMES.OLLAMA) {
-              const remoteUrl = await KVStore.getValue('ai.remoteOllamaUrl')
-              if (remoteUrl) continue
+            // Exception: a remote server provides the AI Assistant without a local container, so keep it installed
+            if (
+              service.service_name === SERVICE_NAMES.OLLAMA &&
+              (await resolveAiBackend())?.managed === false
+            ) {
+              continue
             }
             logger.warn(
               `Service ${service.service_name} is marked as installed but container does not exist. Marking as not installed.`

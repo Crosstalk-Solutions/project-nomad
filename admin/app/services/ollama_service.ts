@@ -13,7 +13,6 @@ import path from 'node:path'
 import logger from '@adonisjs/core/services/logger'
 import axios from 'axios'
 import { DownloadModelJob } from '#jobs/download_model_job'
-import { SERVICE_NAMES } from '../../constants/service_names.js'
 import transmit from '@adonisjs/transmit/services/main'
 import Fuse, { IFuseOptions } from 'fuse.js'
 import { BROADCAST_CHANNELS } from '../../constants/broadcast.js'
@@ -21,6 +20,8 @@ import env from '#start/env'
 import { NOMAD_API_DEFAULT_BASE_URL } from '../../constants/misc.js'
 import KVStore from '#models/kv_store'
 import { remoteDeleteRefusal, remoteModelsProtected } from '../utils/remote_models.js'
+import { resolveAiBackend } from '#services/ai_backend_service'
+import type { AiBackend } from '../utils/ai_backend.js'
 import type { ModelCapabilities } from '../utils/model_capabilities.js'
 import {
   installedModelsFromOpenAIResponse,
@@ -206,6 +207,7 @@ export class OllamaService {
   private openai: OpenAI | null = null
   private ollama: Ollama | null = null
   private baseUrl: string | null = null
+  private backend: AiBackend | null = null
   private initPromise: Promise<void> | null = null
   private isOllamaNative: boolean | null = null
   private nativeProbe: Promise<boolean> | null = null
@@ -226,19 +228,13 @@ export class OllamaService {
   private async _initialize() {
     if (!this.initPromise) {
       this.initPromise = (async () => {
-        // Check KVStore for a custom base URL (remote Ollama, LM Studio, llama.cpp, etc.)
-        const customUrl = (await KVStore.getValue('ai.remoteOllamaUrl')) as string | null
-        if (customUrl && customUrl.trim()) {
-          this.baseUrl = customUrl.trim().replace(/\/$/, '')
-        } else {
-          // Fall back to the local Ollama container managed by Docker
-          const dockerService = new (await import('./docker_service.js')).DockerService()
-          const ollamaUrl = await dockerService.getServiceURL(SERVICE_NAMES.OLLAMA)
-          if (!ollamaUrl) {
-            throw new Error('Ollama service is not installed or running.')
-          }
-          this.baseUrl = ollamaUrl.trim().replace(/\/$/, '')
+        // A remote server (remote Ollama, LM Studio, llama.cpp, etc.) wins over the local container.
+        const backend = await resolveAiBackend()
+        if (!backend) {
+          throw new Error('Ollama service is not installed or running.')
         }
+        this.backend = backend
+        this.baseUrl = backend.baseUrl
 
         this.openai = new OpenAI({
           apiKey: 'ollama', // Required by SDK; standard placeholder accepted by Ollama and keyless OpenAI-compatible backends
@@ -307,6 +303,16 @@ export class OllamaService {
     if (!this.openai) {
       await this._initialize()
     }
+  }
+
+  /** The backend this instance talks to, or null when no AI is configured (see resolveAiBackend). */
+  public async getActiveBackend(): Promise<AiBackend | null> {
+    try {
+      await this._ensureDependencies()
+    } catch {
+      return null
+    }
+    return this.backend
   }
 
   /**
@@ -977,9 +983,8 @@ export class OllamaService {
     }
 
     // #1699: on a remote server other programs may use the same models; deleting needs ai.manageRemoteModels.
-    const remoteUrl = await KVStore.getValue('ai.remoteOllamaUrl')
-    if (remoteModelsProtected(remoteUrl, await KVStore.getValue('ai.manageRemoteModels'))) {
-      return { success: false, message: remoteDeleteRefusal(modelName, String(remoteUrl)) }
+    if (remoteModelsProtected(this.backend, await KVStore.getValue('ai.manageRemoteModels'))) {
+      return { success: false, message: remoteDeleteRefusal(modelName, this.baseUrl) }
     }
 
     try {
@@ -1214,8 +1219,7 @@ export class OllamaService {
 
     // #1699: on a remote server the loaded models may belong to other programs. Unloading them is left to
     // their own keep-alive unless ai.manageRemoteModels is on.
-    const remoteUrl = await KVStore.getValue('ai.remoteOllamaUrl')
-    if (remoteModelsProtected(remoteUrl, await KVStore.getValue('ai.manageRemoteModels'))) {
+    if (remoteModelsProtected(this.backend, await KVStore.getValue('ai.manageRemoteModels'))) {
       logger.debug('[OllamaService] Remote AI server: not unloading models other programs may be using')
       return []
     }

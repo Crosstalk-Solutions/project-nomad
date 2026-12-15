@@ -30,6 +30,7 @@ import type {
 } from '../../types/benchmark.js'
 import KVStore from '#models/kv_store'
 import { remoteModelsProtected } from '../utils/remote_models.js'
+import { resolveAiBackend } from './ai_backend_service.js'
 import { normalizeArchitecture, deriveOsName } from '../utils/platform_metadata.js'
 import { isUnresolvedGpuModel } from '../utils/gpu_model.js'
 import { getFreeBytes } from '../utils/image_disk_preflight.js'
@@ -333,12 +334,12 @@ export class BenchmarkService {
     // AI ran on the hardware being submitted, so blocking it is a false
     // positive — see isSelfHostedOllamaUrl for which forms qualify and why a
     // LAN address deliberately does not.
-    const remoteOllamaUrl = await KVStore.getValue('ai.remoteOllamaUrl')
-    if (remoteOllamaUrl && isSelfHostedOllamaUrl(remoteOllamaUrl)) {
+    const backend = await resolveAiBackend()
+    if (backend?.managed === false && isSelfHostedOllamaUrl(backend.baseUrl)) {
       logger.info(
-        `[BenchmarkService] ai.remoteOllamaUrl (${remoteOllamaUrl}) points at this machine; treating the AI result as local for submission purposes`
+        `[BenchmarkService] ai.remoteOllamaUrl (${backend.baseUrl}) points at this machine; treating the AI result as local for submission purposes`
       )
-    } else if (remoteOllamaUrl) {
+    } else if (backend?.managed === false) {
       throw new Error(
         // Name the setting and where it lives. The previous wording told the
         // user to install the AI Assistant, but configuring a remote host
@@ -1170,8 +1171,7 @@ export class BenchmarkService {
    */
   private async _unloadResidentModels(ollamaAPIURL: string): Promise<void> {
     // #1699: on a shared remote server the loaded models may belong to other programs
-    const remoteUrl = await KVStore.getValue('ai.remoteOllamaUrl')
-    if (remoteModelsProtected(remoteUrl, await KVStore.getValue('ai.manageRemoteModels'))) {
+    if (remoteModelsProtected(await resolveAiBackend(), await KVStore.getValue('ai.manageRemoteModels'))) {
       logger.info('[BenchmarkService] Remote AI server: not evicting models other programs may be using')
       return
     }

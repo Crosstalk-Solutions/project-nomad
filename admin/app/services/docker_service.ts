@@ -29,6 +29,7 @@ import { KIWIX_LIBRARY_CMD } from '../../constants/kiwix.js'
 import { DEFAULT_OLLAMA_CONTEXT_LENGTH } from '../../constants/ollama.js'
 import { withLogRotation } from '../utils/log_rotation.js'
 import { withKiwixThemeEnv } from '../utils/kiwix_theme.js'
+import { resolveAiBackend } from './ai_backend_service.js'
 
 // Written by install_nomad.sh with the host AMD GPU's gfx target.
 const AMD_GFX_MARKER_PATH = '/app/storage/.nomad-amd-gfx'
@@ -234,13 +235,20 @@ export class DockerService {
    * @returns - The URL as a string, or null if it cannot be determined.
    */
   async getServiceURL(serviceName: string): Promise<string | null> {
+    // The AI Assistant may be served by a remote server instead of its container (#1766).
+    if (serviceName === SERVICE_NAMES.OLLAMA) {
+      return (await resolveAiBackend())?.baseUrl ?? null
+    }
+    return this.getLocalServiceURL(serviceName)
+  }
+
+  /**
+   * URL of the service's own container, ignoring any remote override. For the AI Assistant use
+   * resolveAiBackend() instead, unless you need the nomad_ollama container itself.
+   */
+  async getLocalServiceURL(serviceName: string): Promise<string | null> {
     if (!serviceName || serviceName.trim() === '') {
       return null
-    }
-
-    if (serviceName === SERVICE_NAMES.OLLAMA) {
-      const remoteUrl = await KVStore.getValue('ai.remoteOllamaUrl')
-      if (remoteUrl) return remoteUrl
     }
 
     const service = await Service.query()
