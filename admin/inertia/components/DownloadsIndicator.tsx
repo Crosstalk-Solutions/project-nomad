@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { router } from '@inertiajs/react'
 import { IconAlertTriangle, IconDownload } from '@tabler/icons-react'
 import classNames from 'classnames'
 import useDownloads from '~/hooks/useDownloads'
-import { summarizeDownloads } from '~/lib/downloads_summary'
+import { isChatPage, summarizeDownloads } from '~/lib/downloads_summary'
 import ActiveDownloads from './ActiveDownloads'
 import StyledModal from './StyledModal'
 
@@ -11,13 +12,17 @@ import StyledModal from './StyledModal'
  * maps, AI models, drug data). Downloads keep running in the background when
  * you leave the page that started them; this makes them visible from any page.
  * Sits just above the AI chat button so floating actions stay in one corner,
- * and renders nothing while the queue is empty.
+ * and renders nothing while the queue is empty or on the full-screen chat page.
  */
 export default function DownloadsIndicator() {
   const [open, setOpen] = useState(false)
+  // Mounted outside the Inertia <App>, so usePage() isn't available: follow navigations instead.
+  const [path, setPath] = useState(() => window.location.pathname)
+  useEffect(() => router.on('navigate', (event) => setPath(event.detail.page.url)), [])
   const { data: downloads } = useDownloads({})
   const { inProgress, failed, percent } = summarizeDownloads(downloads)
 
+  if (isChatPage(path)) return null
   if (inProgress === 0 && failed === 0 && !open) return null
 
   const label =
@@ -58,11 +63,7 @@ export default function DownloadsIndicator() {
         large
       >
         <div className="max-h-[60vh] overflow-y-auto pr-1 text-left">
-          {inProgress === 0 && failed === 0 ? (
-            <p className="text-sm text-text-secondary">No downloads in progress.</p>
-          ) : (
-            <ActiveDownloads />
-          )}
+          <ActiveDownloads />
         </div>
       </StyledModal>
     </>

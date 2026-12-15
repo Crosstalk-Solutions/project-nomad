@@ -47,3 +47,11 @@ function clampPercent(value: number | undefined): number {
   if (typeof value !== 'number' || Number.isNaN(value)) return 0
   return Math.min(100, Math.max(0, value))
 }
+
+/**
+ * The full-screen chat page, where the floating indicator would cover answers
+ * and the prompt box. Takes an Inertia page URL, which can carry a query string.
+ */
+export function isChatPage(url: string): boolean {
+  return /^\/chat(?:[/?#]|$)/.test(url)
+}

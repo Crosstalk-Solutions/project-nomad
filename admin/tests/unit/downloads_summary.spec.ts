@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { summarizeDownloads } from '../../inertia/lib/downloads_summary.js'
+import { isChatPage, summarizeDownloads } from '../../inertia/lib/downloads_summary.js'
 import type { DownloadJobWithProgress } from '../../types/downloads.js'
 
 function job(overrides: Partial<DownloadJobWithProgress>): DownloadJobWithProgress {
@@ -59,4 +59,13 @@ test('summarizeDownloads: clamps bad progress values into 0-100', () => {
     summarizeDownloads([job({ status: 'active', downloadedBytes: 150, totalBytes: 100 })]).percent,
     100
   )
+})
+
+test('isChatPage: only the chat page itself, with or without a query string', () => {
+  assert.equal(isChatPage('/chat'), true)
+  assert.equal(isChatPage('/chat?knowledge_base=true'), true)
+  assert.equal(isChatPage('/chat/'), true)
+  assert.equal(isChatPage('/'), false)
+  assert.equal(isChatPage('/settings/models'), false)
+  assert.equal(isChatPage('/chatter'), false)
 })
