@@ -30,6 +30,7 @@ import { DEFAULT_OLLAMA_CONTEXT_LENGTH } from '../../constants/ollama.js'
 import { withLogRotation } from '../utils/log_rotation.js'
 import { withKiwixThemeEnv } from '../utils/kiwix_theme.js'
 import { resolveAiBackend } from './ai_backend_service.js'
+import { remoteHost } from '../utils/remote_models.js'
 
 // Written by install_nomad.sh with the host AMD GPU's gfx target.
 const AMD_GFX_MARKER_PATH = '/app/storage/.nomad-amd-gfx'
@@ -243,6 +244,18 @@ export class DockerService {
   }
 
   /**
+   * Why the AI Assistant's container can't be updated or reinstalled right now, or null when it can.
+   * While a server NOMAD doesn't own serves AI there is no image of ours to update, and a reinstall
+   * would start a second Ollama beside it, clashing on port 11434 when that server is on this host (#1714).
+   */
+  private async _remoteAiRefusal(serviceName: string): Promise<string | null> {
+    if (serviceName !== SERVICE_NAMES.OLLAMA) return null
+    const backend = await resolveAiBackend()
+    if (backend?.managed !== false) return null
+    return `The AI Assistant uses the remote AI server (${remoteHost(backend.baseUrl)}). Update Ollama on that server directly, or clear the remote server in AI settings to go back to NOMAD's own.`
+  }
+
+  /**
    * URL of the service's own container, ignoring any remote override. For the AI Assistant use
    * resolveAiBackend() instead, unless you need the nomad_ollama container itself.
    */
@@ -376,6 +389,11 @@ export class DockerService {
           success: false,
           message: `Service ${serviceName} not found`,
         }
+      }
+
+      const remoteRefusal = await this._remoteAiRefusal(serviceName)
+      if (remoteRefusal) {
+        return { success: false, message: remoteRefusal }
       }
 
       // Check if installation is already in progress
@@ -1760,6 +1778,10 @@ export class DockerService {
       }
       if (!service.installed) {
         return { success: false, message: `Service ${serviceName} is not installed` }
+      }
+      const remoteRefusal = await this._remoteAiRefusal(serviceName)
+      if (remoteRefusal) {
+        return { success: false, message: remoteRefusal }
       }
       if (this.activeInstallations.has(serviceName)) {
         return { success: false, message: `Service ${serviceName} already has an operation in progress` }

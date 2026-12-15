@@ -7,7 +7,9 @@ export default class SupplyDepotController {
   constructor(private systemService: SystemService) {}
 
   async index({ inertia }: HttpContext) {
-    const services = await this.systemService.getServices({ installedOnly: false })
+    const services = await this.systemService.withExternalStatus(
+      await this.systemService.getServices({ installedOnly: false })
+    )
     return inertia.render('supply-depot', { system: { services } })
   }
 }
