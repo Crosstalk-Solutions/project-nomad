@@ -240,9 +240,8 @@ export class RunDownloadJob {
               // Only touch the knowledge base if AI Assistant (Ollama) is installed.
               // skip_embedding opts a ZIM out entirely — Creator Pack video ZIMs are
               // media galleries, not text, so they must never be embedded or KB-reconciled.
-              // An alreadyComplete file was indexed when it first finished; don't index it again.
               const ollamaUrl = await dockerService.getServiceURL('nomad_ollama')
-              if (ollamaUrl && !resourceMetadata?.skip_embedding && !alreadyComplete) {
+              if (ollamaUrl && !resourceMetadata?.skip_embedding) {
                 // A content UPDATE replaces a prior file at a DIFFERENT path
                 // (version is in the filename). A fresh install has no prior row;
                 // a same-version re-download keeps the same path. The two cases
@@ -301,7 +300,9 @@ export class RunDownloadJob {
                         error
                       )
                     }
-                  } else {
+                  } else if (!alreadyComplete) {
+                    // An alreadyComplete file may already be mid-index from its first finish, and a
+                    // second dispatch would start a duplicate chain. If it never got indexed, Sync recovers it.
                     try {
                       await EmbedFileJob.dispatch({
                         fileName: url.split('/').pop() || '',
