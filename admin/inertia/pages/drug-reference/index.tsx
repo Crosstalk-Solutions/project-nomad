@@ -145,6 +145,8 @@ function groupByIngredient(results: DrugSearchResult[]): IngredientGrouping[] {
     g.products.push(d)
   }
   return Array.from(map.values()).sort((a, b) => {
+    // Labels without an openfda block have no generic name (#1682): keep that big bucket last so it never opens by default.
+    if ((a.key === 'OTHER') !== (b.key === 'OTHER')) return a.key === 'OTHER' ? 1 : -1
     if (a.single !== b.single) return a.single ? -1 : 1
     return b.products.length - a.products.length
   })
