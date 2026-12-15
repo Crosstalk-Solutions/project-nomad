@@ -13,16 +13,17 @@ untranslated and says why, instead of crash-looping.
 Importing bergamot 0.4.5 also downloads two model indexes (`bergamot/__init__.py`
 builds its REPOSITORY, whose constructor calls `requests.get` with no timeout
 and no error handling). NOMAD loads its models by path and never reads those
-indexes, but with no internet the download raises and the import fails, so
-translation was off on every offline start (#1673). `import_bergamot()` lets
-the import go ahead with an empty index when the download fails.
+indexes. With no internet the download raised and the import failed, so
+translation was off on every offline start (#1673), and with internet every
+start called two third-party hosts for nothing. `import_bergamot()` answers
+both downloads with an empty index, so the import never touches the network.
 """
 
-import json
 import signal
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 PROBE = [
     sys.executable,
@@ -31,29 +32,17 @@ PROBE = [
     "import engine_check; engine_check.import_bergamot()",
 ]
 
-# How long the model index download may take before the import goes ahead
-# without it. Upstream passes no timeout, so a box whose DNS hangs instead of
-# failing would otherwise hang the import.
-INDEX_TIMEOUT = 15
-
-EMPTY_INDEX = json.dumps({"models": []})
+# All bergamot reads from a model index response: `.text`, parsed as JSON.
+EMPTY_INDEX = SimpleNamespace(text='{"models": []}')
 
 NO_AVX_REASON = "this CPU lacks the AVX instructions the translation engine needs"
 
 
-class _EmptyIndex:
-    """Stands in for the response of a model index download that failed."""
-
-    status_code = 200
-    text = EMPTY_INDEX
-
-
 def import_bergamot():
-    """Import bergamot, and return it, whether or not the internet is reachable.
+    """Import bergamot, and return it, without its model index downloads.
 
-    While the import runs, a failed model index download (no network, DNS
-    failure, timeout, an HTTP error page) answers with an empty index instead
-    of raising. A download that works is used unchanged.
+    While the import runs, `requests.get` answers every call with an empty
+    index, so no request leaves the box, with or without internet.
     """
     if "bergamot" in sys.modules:
         return sys.modules["bergamot"]
@@ -61,22 +50,7 @@ def import_bergamot():
     import requests
 
     real_get = requests.get
-
-    def get(url, *args, **kwargs):
-        kwargs.setdefault("timeout", INDEX_TIMEOUT)
-        try:
-            response = real_get(url, *args, **kwargs)
-            response.raise_for_status()
-            return response
-        except requests.RequestException as exc:
-            print(
-                f"nomad-translate: model index {url} unavailable ({type(exc).__name__}); "
-                "continuing without it, models are loaded from disk",
-                file=sys.stderr,
-            )
-            return _EmptyIndex()
-
-    requests.get = get
+    requests.get = lambda *args, **kwargs: EMPTY_INDEX
     try:
         import bergamot
     finally:
