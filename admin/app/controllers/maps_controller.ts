@@ -282,6 +282,17 @@ export default class MapsController {
       )
     )
 
+    // Moving layers goes through movePins so a route point brings its route along.
+    // It runs first so a missing layer rejects the request before any edit is saved.
+    if (payload.layer_id !== undefined && payload.layer_id !== marker.layer_id) {
+      try {
+        await this.markerLayerService.movePins([marker.id], payload.layer_id)
+      } catch (error) {
+        return this.sendLayerError(error, response)
+      }
+      await marker.refresh()
+    }
+
     if (payload.name !== undefined) marker.name = payload.name
     if (payload.color !== undefined) marker.color = payload.color
     if (payload.custom_color !== undefined) marker.custom_color = payload.custom_color
@@ -294,16 +305,6 @@ export default class MapsController {
     if (payload.marker_type !== undefined) marker.marker_type = payload.marker_type
 
     await marker.save()
-
-    // Moving layers goes through movePins so a route point brings its route along.
-    if (payload.layer_id !== undefined && payload.layer_id !== marker.layer_id) {
-      try {
-        await this.markerLayerService.movePins([marker.id], payload.layer_id)
-      } catch (error) {
-        return this.sendLayerError(error, response)
-      }
-      await marker.refresh()
-    }
     return marker
   }
 
