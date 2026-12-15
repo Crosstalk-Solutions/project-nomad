@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from '@japa/runner'
 
 import { CollectionManifestService } from '../../app/services/collection_manifest_service.js'
 
@@ -8,6 +8,9 @@ import { CollectionManifestService } from '../../app/services/collection_manifes
 // (fas-military-medicine_en) matches nothing in the Kiwix catalog, so the
 // update never shows. syncRenamedResources() runs before both lookups; these
 // tests pin its fallback behaviour without touching the network or the DB.
+//
+// A Japa spec: CollectionManifestService imports the Adonis logger at module
+// scope, so it needs a booted app. Run with `node ace test unit`.
 
 const SPEC = { spec_version: 'test', categories: [] }
 
