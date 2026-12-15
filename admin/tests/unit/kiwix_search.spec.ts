@@ -143,6 +143,13 @@ test('works under a custom URL with a path and trailing slash', () => {
   assert.equal(result?.url, 'https://kiwix.example.lan/library/search?books.name=a&pattern=x')
 })
 
+test('drops the query and fragment of a custom URL copied from the browser', () => {
+  for (const baseUrl of ['http://kiwix.lan:8090/#lang=eng', 'http://kiwix.lan:8090/?lang=eng']) {
+    const result = buildKiwixMultiBookSearchUrl({ baseUrl, bookNames: ['a'], pattern: 'x' })
+    assert.equal(result?.url, 'http://kiwix.lan:8090/search?books.name=a&pattern=x')
+  }
+})
+
 test('returns null for a blank pattern or no books', () => {
   assert.equal(buildKiwixMultiBookSearchUrl({ baseUrl: BASE, bookNames: ['a'], pattern: '' }), null)
   assert.equal(
