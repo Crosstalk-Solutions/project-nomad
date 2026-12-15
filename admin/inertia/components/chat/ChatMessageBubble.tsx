@@ -102,7 +102,8 @@ export default function ChatMessageBubble({ message, onContinue }: ChatMessageBu
                   </code>
                 )
               },
-              pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+              // Stable reference: an inline arrow remounts the block (and its Copy button) on every render.
+              pre: CodeBlock,
               p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
               ul: ({ children }) => <ul className="list-disc pl-5 mb-2">{children}</ul>,
               ol: ({ children }) => <ol className="list-decimal pl-5 mb-2">{children}</ol>,

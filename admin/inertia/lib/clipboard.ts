@@ -27,6 +27,8 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   document.body.appendChild(textarea)
   const previousFocus = document.activeElement as HTMLElement | null
   textarea.select()
+  // iOS Safari ignores select() on a textarea, so set the range explicitly.
+  textarea.setSelectionRange(0, text.length)
   try {
     return document.execCommand('copy')
   } catch {
