@@ -19,7 +19,7 @@ import { BROADCAST_CHANNELS } from '../../constants/broadcast.js'
 import env from '#start/env'
 import { NOMAD_API_DEFAULT_BASE_URL } from '../../constants/misc.js'
 import KVStore from '#models/kv_store'
-import { remoteDeleteRefusal, remoteModelsProtected } from '../utils/remote_models.js'
+import { remoteDeleteRefusal, remoteModelsProtected, remotePullRefusal } from '../utils/remote_models.js'
 import { resolveAiBackend } from '#services/ai_backend_service'
 import type { AiBackend } from '../utils/ai_backend.js'
 import type { ModelCapabilities } from '../utils/model_capabilities.js'
@@ -313,6 +313,23 @@ export class OllamaService {
       return null
     }
     return this.backend
+  }
+
+  /**
+   * Make sure `model` is on the backend, pulling it when it isn't. For pulls NOMAD starts by itself
+   * (the embedding model, the benchmark model); a download the user asked for goes through
+   * downloadModel. A server NOMAD doesn't own is left alone unless ai.manageRemoteModels is on (#1699).
+   */
+  public async ensureModel(model: string): Promise<{ success: boolean; message: string }> {
+    await this._ensureDependencies()
+    const installed = await this.getModels(true)
+    if (installed.some((m) => m.name === model)) {
+      return { success: true, message: 'Model is already installed.' }
+    }
+    if (remoteModelsProtected(this.backend, await KVStore.getValue('ai.manageRemoteModels'))) {
+      return { success: false, message: remotePullRefusal(model, this.baseUrl!) }
+    }
+    return this.downloadModel(model)
   }
 
   /**

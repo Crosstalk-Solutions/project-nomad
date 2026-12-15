@@ -39,3 +39,30 @@ export function hasMoreArticleBatches({
 }: ZimBatchProgress): boolean {
   return articlesProcessed >= batchSize
 }
+
+/**
+ * Whether a ZIM batch failed outright: it had text to embed and none of it was
+ * stored.
+ *
+ * `embedAndStoreText` returns null for a single chunk that can't be embedded,
+ * and `processZIMFile` skips those so one bad article doesn't stall an archive.
+ * But when *every* chunk fails, the cause is the embedding backend itself — the
+ * embedding model isn't available on a remote host, or the host doesn't serve
+ * embeddings at all. Counting that as a successful batch of 0 chunks walks the
+ * whole archive storing nothing and then marks the file `indexed` (#1683).
+ *
+ * A batch that extracted no text (all redirect stubs, say) is not a failure.
+ */
+export interface ZimBatchEmbedOutcome {
+  /** Chunks this batch tried to embed. */
+  chunksAttempted: number
+  /** Of those, chunks whose embed-and-store returned nothing. */
+  chunksFailed: number
+}
+
+export function zimBatchEmbedFailed({
+  chunksAttempted,
+  chunksFailed,
+}: ZimBatchEmbedOutcome): boolean {
+  return chunksAttempted > 0 && chunksFailed >= chunksAttempted
+}

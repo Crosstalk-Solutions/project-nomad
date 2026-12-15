@@ -4,7 +4,8 @@
  * When `ai.remoteOllamaUrl` points at an Ollama that NOMAD does not own (the host's own Ollama, a GPU box other
  * tools use), deleting a model there removes it for every program on that server, and the chat page's
  * "one chat model at a time" sweep unloads their models too. Both are allowed only when the user turns on
- * `ai.manageRemoteModels`. NOMAD's own Ollama container is unaffected.
+ * `ai.manageRemoteModels`, as are pulls NOMAD starts by itself (the embedding model, the benchmark model). A
+ * download the user asks for on the Models page is always allowed. NOMAD's own Ollama container is unaffected.
  */
 
 import type { AiBackend } from './ai_backend.js'
@@ -24,6 +25,10 @@ export function remoteModelsProtected(
   manageRemoteModels: unknown
 ): boolean {
   return backend?.managed === false && manageRemoteModels !== true
+}
+
+export function remotePullRefusal(modelName: string, remoteUrl: string): string {
+  return `"${modelName}" is not on the remote AI server (${remoteHost(remoteUrl)}), and NOMAD does not download models onto a server other programs may share. Load it there, or turn on "Manage models on the remote server" in AI settings.`
 }
 
 export function remoteDeleteRefusal(modelName: string, remoteUrl: string): string {
