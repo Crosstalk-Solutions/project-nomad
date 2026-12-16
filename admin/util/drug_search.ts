@@ -76,3 +76,17 @@ export function toPrefixBooleanQuery(normalized: string): string | null {
   }
   return terms.join(' ')
 }
+
+/**
+ * ORDER BY for grouped name-search rows (FULLTEXT path). Prefix-only hits often
+ * tie on relevance, and MySQL may return tied rows in any order, so "Load more"
+ * pages could repeat or skip results; MIN(id) is unique per group and makes the
+ * order total.
+ */
+export function nameSearchOrderBy(sort?: 'relevance' | 'name'): string {
+  const primary =
+    sort === 'name'
+      ? 'COALESCE(brand_name, generic_name) ASC'
+      : 'relevance DESC, prefix_relevance DESC'
+  return `${primary}, MIN(id) ASC`
+}

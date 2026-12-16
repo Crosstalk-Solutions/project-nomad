@@ -23,7 +23,7 @@ import {
   isExportDateNewer,
 } from '../../util/drug_labels.js'
 import KVStore from '#models/kv_store'
-import { toPrefixBooleanQuery } from '../../util/drug_search.js'
+import { nameSearchOrderBy, toPrefixBooleanQuery } from '../../util/drug_search.js'
 import { parseCompareIds, MAX_COMPARE } from '../../util/compare_ids.js'
 import type {
   DrugSearchResult,
@@ -60,7 +60,8 @@ export class DrugReferenceService {
    *      — relevance-ranked, requires >= 3 chars (innodb_ft_min_token_size = 3).
    *      The name scope also matches word prefixes ("amox" → amoxicillin); see
    *      searchFulltext.
-   *   2. LIKE fallback: query < 3 chars OR FULLTEXT throws → LIKE '%term%'.
+   *   2. LIKE fallback: query < 3 chars, OR (name scope) no word of 3+ chars to
+   *      build a BOOLEAN MODE query from, OR FULLTEXT throws → LIKE '%term%'.
    *   3. Both paths apply the optional product_type filter and GROUP BY collapse.
    */
   async search(
@@ -77,7 +78,10 @@ export class DrugReferenceService {
     const limit = options.limit ?? 50
     const offset = options.offset ?? 0
     const scope = options.scope ?? 'name'
-    const normalized = normalizeDrugName(query, null) ?? query.trim()
+    // null when the query has no letters or digits; the raw text is then only
+    // ever used by the LIKE paths, never as a BOOLEAN MODE query.
+    const nameNormalized = normalizeDrugName(query, null)
+    const normalized = nameNormalized ?? query.trim()
 
     if (!normalized || normalized.length === 0) return []
 
@@ -98,10 +102,14 @@ export class DrugReferenceService {
       return await this.searchIndicationLike(normalized, options.productType, limit, offset)
     }
 
-    if (!useLike) {
+    // Name-scope FULLTEXT runs in BOOLEAN MODE, so it only takes a query built
+    // from normalized tokens. No such query (raw input, or no word of 3+ chars)
+    // goes to LIKE instead.
+    const prefixQuery = nameNormalized ? toPrefixBooleanQuery(nameNormalized) : null
+    if (!useLike && prefixQuery) {
       // FULLTEXT path
       try {
-        return await this.searchFulltext(normalized, options, limit, offset)
+        return await this.searchFulltext(normalized, prefixQuery, options, limit, offset)
       } catch (err) {
         logger.warn(
           `[DrugReferenceService] FULLTEXT search failed, falling back to LIKE: ${
@@ -128,11 +136,11 @@ export class DrugReferenceService {
    */
   private async searchFulltext(
     normalized: string,
+    prefixQuery: string,
     opts: { productType?: string; route?: string; sort?: 'relevance' | 'name' },
     limit: number,
     offset: number
   ): Promise<DrugSearchResult[]> {
-    const prefixQuery = toPrefixBooleanQuery(normalized) ?? normalized
     let sql = `
       SELECT
         MIN(id) AS id,
@@ -161,7 +169,7 @@ export class DrugReferenceService {
 
     sql += `
       GROUP BY brand_name, generic_name
-      ORDER BY ${opts.sort === 'name' ? 'COALESCE(brand_name, generic_name) ASC' : 'relevance DESC, prefix_relevance DESC'}
+      ORDER BY ${nameSearchOrderBy(opts.sort)}
       LIMIT ? OFFSET ?
     `
     bindings.push(limit, offset)
@@ -202,7 +210,7 @@ export class DrugReferenceService {
 
     sql += `
       GROUP BY brand_name, generic_name
-      ORDER BY brand_name ASC
+      ORDER BY brand_name ASC, MIN(id) ASC
       LIMIT ? OFFSET ?
     `
     bindings.push(limit, offset)
