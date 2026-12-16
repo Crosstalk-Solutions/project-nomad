@@ -11,6 +11,8 @@ export const SETTINGS_KEYS: KVStoreKey[] = [
     'ai.assistantCustomName',
     'ai.remoteOllamaUrl',
     'ai.manageRemoteModels',
+    'ai.remoteFallbackEnabled',
+    'ai.remoteFallbackModel',
     'ai.ollamaFlashAttention',
     'ai.autoThinking',
     'ai.tasksModel',

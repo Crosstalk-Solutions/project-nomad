@@ -25,7 +25,8 @@ const link = {
   is_link_tile: true,
   custom_url: 'http://10.0.0.5:5000/dashboard',
 }
-const remote = { baseUrl: 'http://h:8099', managed: false }
+const remote = { baseUrl: 'http://h:8099', managed: false, kind: 'remote' as const }
+const own = { baseUrl: 'http://nomad_ollama:11434', managed: true, kind: 'local' as const }
 
 test('remote AI is probed on native Ollama then OpenAI-compatible paths, 2xx only', () => {
   const t = externalProbeTarget(ollama, remote)
@@ -37,7 +38,9 @@ test('remote AI is probed on native Ollama then OpenAI-compatible paths, 2xx onl
 })
 
 test("NOMAD's own AI container is left to Docker", () => {
-  assert.equal(externalProbeTarget(ollama, { baseUrl: 'http://nomad_ollama:11434', managed: true }), null)
+  assert.equal(externalProbeTarget(ollama, own), null)
+  // Standing in for an unreachable remote (#1645), it is still NOMAD's own container.
+  assert.equal(externalProbeTarget(ollama, { ...own, kind: 'fallback' }), null)
   assert.equal(externalProbeTarget(ollama, null), null)
   // The remote decides the AI row only, never another app's.
   assert.equal(externalProbeTarget(kiwix, remote), null)
