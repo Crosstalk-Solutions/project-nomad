@@ -32,6 +32,7 @@ import KbRatioRegistry from '#models/kb_ratio_registry'
 import { decideWarnings } from '../utils/kb_warning_decision.js'
 import type { FileWarning, FileWarningsResult, RetrievalFloorStats, RetrievalStages, StoredFileInfo } from '../../types/rag.js'
 import { applyRelevanceFloor } from '../utils/misc.js'
+import { sanitizeText } from '../utils/sanitize_text.js'
 import { KB_EVAL_COLLECTION } from '../../constants/kb_collections.js'
 import { UnrecoverableError } from 'bullmq'
 
@@ -214,25 +215,9 @@ export class RagService {
     }
   }
 
-  /**
-   * Sanitizes text to ensure it's safe for JSON encoding and Qdrant storage.
-   * Removes problematic characters that can cause "unexpected end of hex escape" errors:
-   * - Null bytes (\x00)
-   * - Invalid Unicode sequences
-   * - Control characters (except newlines, tabs, and carriage returns)
-   */
+  /** Sanitizes text for JSON encoding and Qdrant storage. See `utils/sanitize_text.ts`. */
   private sanitizeText(text: string): string {
-    return (
-      text
-        // Null bytes
-        .replace(/\x00/g, '')
-        // Problematic control characters (keep \n, \r, \t)
-        .replace(/[\x01-\x08\x0B-\x0C\x0E-\x1F\x7F]/g, '')
-        // Invalid Unicode surrogates
-        .replace(/[\uD800-\uDFFF]/g, '')
-        // Trim extra whitespace
-        .trim()
-    )
+    return sanitizeText(text)
   }
 
   /**
