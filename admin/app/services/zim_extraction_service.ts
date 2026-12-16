@@ -8,11 +8,16 @@ import { randomUUID } from 'node:crypto'
 import { access } from 'node:fs/promises'
 import { isValidZimFile } from '../utils/fs.js'
 import { hasResumeCursor, openZimBatchRange } from '../utils/zim_batch_resume.js'
+import { createOtherLanguageFilter } from '../utils/zim_language.js'
 
 // How often a legacy from-the-start scan yields so BullMQ can renew its lock.
 // The seek path does not need this; the scan is only for jobs queued before a
 // dirent cursor existed.
 const LEGACY_SCAN_YIELD_EVERY = 2000
+
+// Same reason, for a run of entries skipped as other-language translations.
+// Skipping reads no article body, so one batch can pass thousands of them.
+const LANGUAGE_SKIP_YIELD_EVERY = 2000
 
 export class ZIMExtractionService {
 
@@ -46,11 +51,22 @@ export class ZIMExtractionService {
      * 
      * @param filePath - Path to the ZIM file
      * @param opts - Options including maxArticles, strategy, onProgress, startOffset, and batchSize
+     *
+     * `articlesProcessed` is every article entry this call consumed: the ones it
+     * extracted plus the ones it skipped as other-language translations
+     * (`otherLanguageSkipped`). `batchSize` limits the extracted ones only, so a
+     * batch never comes back empty just because it landed in a run of translations.
      */
     async extractZIMContent(
         filePath: string,
         opts: ExtractZIMContentOptions = {}
-    ): Promise<{ chunks: ZIMContentChunk[]; totalArticles: number; articlesProcessed: number; resumeAtDirent?: number }> {
+    ): Promise<{
+        chunks: ZIMContentChunk[]
+        totalArticles: number
+        articlesProcessed: number
+        otherLanguageSkipped: number
+        resumeAtDirent?: number
+    }> {
         try {
             logger.info(`[ZIMExtractionService]: Processing ZIM file at path: ${filePath}`)
             
@@ -75,7 +91,15 @@ export class ZIMExtractionService {
             const archiveMetadata = this.extractArchiveMetadata(archive)
             logger.info(`[ZIMExtractionService]: Archive metadata - Title: ${archiveMetadata.title}, Language: ${archiveMetadata.language}`)
 
-            let articlesProcessed = 0
+            // Translations of the archive's articles into languages it does not
+            // declare (#1453). Null when the caller wants every language, or the
+            // archive does not declare exactly one.
+            const isOtherLanguage = opts.skipOtherLanguages
+                ? createOtherLanguageFilter(archiveMetadata.language, (path) => archive.hasEntryByPath(path))
+                : null
+
+            let articlesExtracted = 0
+            let otherLanguageSkipped = 0
             let articlesSkipped = 0
             let legacyEntriesVisited = 0
             let direntsConsumed = 0
@@ -112,7 +136,7 @@ export class ZIMExtractionService {
                     continue
                 }
 
-                if (articlesProcessed >= batchSize) {
+                if (articlesExtracted >= batchSize) {
                     break
                 }
 
@@ -128,6 +152,17 @@ export class ZIMExtractionService {
                     continue
                 }
                 processedPaths.add(entry.path)
+
+                // Counted as consumed, so batch offsets and the legacy recount above
+                // (which counts every article entry) stay in step, but not against
+                // batchSize: nothing was read or embedded.
+                if (isOtherLanguage?.(entry.path)) {
+                    otherLanguageSkipped++
+                    if (otherLanguageSkipped % LANGUAGE_SKIP_YIELD_EVERY === 0) {
+                        await new Promise((resolve) => setImmediate(resolve))
+                    }
+                    continue
+                }
 
                 const item = entry.item
                 const blob = item.data
@@ -177,14 +212,20 @@ export class ZIMExtractionService {
                 const nonEmptyChunks = chunks.filter(c => c.text.trim().length > 0)
                 logger.debug(`After filtering empty chunks, ${nonEmptyChunks.length} chunks remain for article at path: ${entry.path}`)
                 toReturn.push(...nonEmptyChunks)
-                articlesProcessed++
+                articlesExtracted++
 
                 if (opts.onProgress) {
-                    opts.onProgress(articlesProcessed, archive.articleCount)
+                    opts.onProgress(articlesExtracted + otherLanguageSkipped, archive.articleCount)
                 }
             }
 
+            const articlesProcessed = articlesExtracted + otherLanguageSkipped
             logger.info(`[ZIMExtractionService]: Completed processing ZIM file. Total articles processed: ${articlesProcessed}`)
+            if (otherLanguageSkipped > 0) {
+                logger.info(
+                    `[ZIMExtractionService]: Skipped ${otherLanguageSkipped} entries in other languages (archive language: ${archiveMetadata.language})`
+                )
+            }
             logger.debug("Final structured content sample:", toReturn.slice(0, 3).map(c => ({
                 articleTitle: c.articleTitle,
                 sectionTitle: c.sectionTitle,
@@ -197,6 +238,7 @@ export class ZIMExtractionService {
                 chunks: toReturn,
                 totalArticles: archive.articleCount,
                 articlesProcessed,
+                otherLanguageSkipped,
                 resumeAtDirent: nextDirent > 0 ? nextDirent : undefined,
             }
         } catch (error) {

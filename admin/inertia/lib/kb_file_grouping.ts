@@ -65,6 +65,9 @@ export interface KbFileGroup {
   /** Whether this file's chunks are included in RAG search results. Always
    * true (non-toggleable) for the collapsed admin_docs group. */
   active: boolean
+  /** ZIM entries left out of the index as translations into other languages
+   * (#1453). Only set on ordinary file rows. */
+  otherLanguageSkipped?: number
   /** True for a collapsible per-KB-collection header row that clusters
    * upload-bucket files sharing a `collection` tag (or the "Uncategorized"
    * bucket for `collection: null` files). Undefined for ordinary file rows
@@ -239,6 +242,7 @@ export function groupAndSortKbFiles(
             isUserUpload: file.isUserUpload,
             collection: file.collection,
             active: file.active,
+            otherLanguageSkipped: file.otherLanguageSkipped,
           })
         }
       }
@@ -259,6 +263,7 @@ export function groupAndSortKbFiles(
         isUserUpload: file.isUserUpload,
         collection: file.collection,
         active: file.active,
+        otherLanguageSkipped: file.otherLanguageSkipped,
       })
     }
   }
