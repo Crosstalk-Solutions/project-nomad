@@ -84,6 +84,29 @@ Aside from the cost of the hardware you choose to run it on, there are no costs 
 
 No, we do not sell hardware or pre-built devices with NOMAD pre-installed at this time. Project NOMAD is a free and open-source software project, and we provide detailed installation instructions and hardware recommendations for users to set up their own NOMAD instances on compatible hardware of their choice. The tradeoff to this DIY approach is some additional setup time and technical know-how required on the user's end, but it also allows for greater flexibility and customization in terms of hardware selection and configuration to best suit each user's unique needs, budget, and preferences.
 
+## Can I sell hardware with Project NOMAD pre-installed, or use it in a commercial product?
+
+The Apache License 2.0 allows commercial use and redistribution, so the license itself doesn't stop you. That said, we frown on commercial products built on Project NOMAD. NOMAD exists so anyone can build their own offline knowledge server for free, and we'd rather people not pay a premium for something they can install themselves.
+
+If you do redistribute NOMAD, you must follow the license terms:
+- Include a copy of the [Apache License 2.0](LICENSE)
+- Keep the existing copyright and attribution notices
+- Clearly mark any files you've changed
+
+## Can I use the Project NOMAD name or logo for my product?
+
+No. The software license does not cover the Project NOMAD name or logo. Project NOMAD™ is a trademark of Crosstalk Solutions, LLC, and Section 6 of the Apache License 2.0 specifically excludes trademark rights.
+
+You can't use the name or logo in your product name, branding or marketing, or in any way that suggests your product is official, endorsed by, or affiliated with Project NOMAD. If you'd like to license the Project NOMAD name for your product, send us a licensing proposal through the [contact page](https://www.projectnomad.us/contact).
+
+## Are the content collections and AI models covered by NOMAD's license?
+
+No. NOMAD downloads content and AI models from third parties, including Wikipedia, Khan Academy, OpenStreetMap and the publishers of each AI model. Each one carries its own license, and some of those licenses prohibit commercial use. If you preload content on a device you sell, you're responsible for reviewing and complying with every one of them.
+
+## Are you open to hardware or business partnerships?
+
+Yes, with the right company, but we're very selective. If you'd like to be considered, send a proposal through the [contact page](https://www.projectnomad.us/contact) covering your company, your product and what you have in mind.
+
 ## How quickly are issues resolved when reported?
 
 We strive to address and resolve issues as quickly as possible, but please keep in mind that Project NOMAD is a free and open-source project maintained by a small team of volunteers. We prioritize issues based on their severity, impact on users, and the resources required to resolve them. Critical issues that affect a large number of users are typically addressed more quickly, while less severe issues may take longer to resolve. Aside from the development efforts needed to address the issue, we do our best to conduct thorough testing and validation to ensure that any fix we implement doesn't introduce new issues or regressions, which also adds to the time it takes to resolve an issue.

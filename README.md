@@ -171,6 +171,8 @@ It prints the resolved decision — current version, whether the clock is inside
 
 Project NOMAD is licensed under the [Apache License 2.0](LICENSE).
 
+The license covers the code, not the Project NOMAD name or logo. See the [commercial use questions in the FAQ](FAQ.md#can-i-sell-hardware-with-project-nomad-pre-installed-or-use-it-in-a-commercial-product) before using NOMAD in a commercial product.
+
 ## Helper Scripts
 Once installed, Project NOMAD has a few helper scripts should you ever need to troubleshoot issues or perform maintenance that can't be done through the Command Center. All of these scripts are found in Project NOMAD's install directory, `/opt/project-nomad`
 
