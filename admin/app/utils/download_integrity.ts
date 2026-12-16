@@ -49,3 +49,13 @@ export function hasRoomForDownload(
 export function formatGiB(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)} GiB`
 }
+
+/**
+ * Network failures worth another attempt. axios reports its own `timeout` as
+ * ECONNABORTED ("timeout of Nms exceeded"), not ETIMEDOUT.
+ */
+const RETRYABLE_DOWNLOAD_ERROR_CODES = new Set(['ECONNRESET', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNABORTED'])
+
+export function isRetryableDownloadError(error: { code?: string }): boolean {
+  return error.code !== undefined && RETRYABLE_DOWNLOAD_ERROR_CODES.has(error.code)
+}
