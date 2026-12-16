@@ -538,15 +538,24 @@ export class OllamaService {
       logger.info(`[OllamaService] Model "${model}" downloaded successfully.`)
       return { success: true, message: 'Model downloaded successfully.' }
     } catch (error) {
-      // Detect axios cancel (signal-triggered abort). Don't broadcast an error event for
-      // user-initiated cancels — the cancel handler in DownloadService already broadcasts
-      // a cancelled state. Returning retryable: false prevents BullMQ retries.
+      // Detect axios cancel (signal-triggered abort). Broadcast the cancelled state (percent -2)
+      // so an open Models page drops the row: DownloadService also sends one for queued
+      // downloads (the hook just deletes the row, so a duplicate is harmless), but nothing
+      // else does for a pull aborted by a cancelled benchmark. Returning retryable: false
+      // prevents BullMQ retries.
       const isCancelled =
         axios.isCancel(error) ||
         (error as any)?.code === 'ERR_CANCELED' ||
         (error as any)?.name === 'CanceledError'
       if (isCancelled) {
         logger.info(`[OllamaService] Model "${model}" download cancelled by user.`)
+        transmit.broadcast(BROADCAST_CHANNELS.OLLAMA_MODEL_DOWNLOAD, {
+          model,
+          ...(jobId ? { jobId } : {}),
+          percent: -2,
+          status: 'cancelled',
+          timestamp: new Date().toISOString(),
+        })
         return { success: false, message: 'Download cancelled', retryable: false }
       }
 

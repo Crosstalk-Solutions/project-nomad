@@ -9,21 +9,9 @@ import {
 } from '../../app/utils/benchmark_cancel.js'
 
 const MODEL = 'llama3.1:8b'
-const hadIt: BenchmarkModelState = {
-  hadModelBefore: true,
-  pullStarted: false,
-  pullCompleted: false,
-}
-const midPull: BenchmarkModelState = {
-  hadModelBefore: false,
-  pullStarted: true,
-  pullCompleted: false,
-}
-const pulled: BenchmarkModelState = {
-  hadModelBefore: false,
-  pullStarted: true,
-  pullCompleted: true,
-}
+const hadIt: BenchmarkModelState = { hadModelBefore: true, pullCompleted: false }
+const midPull: BenchmarkModelState = { hadModelBefore: false, pullCompleted: false }
+const pulled: BenchmarkModelState = { hadModelBefore: false, pullCompleted: true }
 
 test('parseCancelChoice accepts keep/delete only', () => {
   assert.equal(parseCancelChoice('keep'), 'keep')
@@ -47,10 +35,7 @@ test('decideModelCleanup: a model the user already had is never deleted', () => 
   assert.equal(decideModelCleanup('keep', hadIt), 'none')
   assert.equal(decideModelCleanup('delete', hadIt), 'none')
   // Even if a pull was (wrongly) marked complete, hadModelBefore wins.
-  assert.equal(
-    decideModelCleanup('delete', { ...hadIt, pullStarted: true, pullCompleted: true }),
-    'none'
-  )
+  assert.equal(decideModelCleanup('delete', { ...hadIt, pullCompleted: true }), 'none')
 })
 
 test('decideModelCleanup: a partial download is left for resume either way', () => {

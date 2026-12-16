@@ -21,10 +21,8 @@ export class BenchmarkCancelledError extends Error {
 
 /** What the AI stage had done with the benchmark model when the cancel arrived. */
 export interface BenchmarkModelState {
-  /** The model was already installed before this run started. */
+  /** The model was already installed before this run started (otherwise this run pulls it). */
   hadModelBefore: boolean
-  /** This run started pulling the model. */
-  pullStarted: boolean
   /** That pull finished, so the model is now fully installed. */
   pullCompleted: boolean
 }
@@ -42,7 +40,7 @@ export function decideModelCleanup(
   choice: BenchmarkCancelChoice,
   state: BenchmarkModelState | null
 ): ModelCleanupAction {
-  if (!state || state.hadModelBefore || !state.pullStarted) return 'none'
+  if (!state || state.hadModelBefore) return 'none'
   if (!state.pullCompleted) return 'partial-left'
   return choice === 'delete' ? 'delete-model' : 'none'
 }

@@ -1107,9 +1107,12 @@ export class BenchmarkService {
         throw new Error('AI Assistant service location could not be determined. Ensure AI Assistant is installed and running.')
       }
 
-      // Check if Ollama is available
+      // Check if Ollama is available. The model list also tells us whether this run has to
+      // pull the benchmark model, so a cancel never deletes a model the user already had.
+      let installedModels: string[]
       try {
-        await axios.get(`${ollamaAPIURL}/api/tags`, { timeout: 5000 })
+        const tags = await axios.get(`${ollamaAPIURL}/api/tags`, { timeout: 5000 })
+        installedModels = (tags.data?.models ?? []).map((m: { name?: string }) => m.name)
       } catch (error: any) {
         const errorCode = error.code || error.response?.status || 'unknown'
         throw new Error(`Ollama is not running or not accessible (${errorCode}). Ensure AI Assistant is installed and running.`)
@@ -1142,17 +1145,9 @@ export class BenchmarkService {
         // GPU overlay is cosmetic; ignore probe failures entirely.
       }
 
-      // Check if the benchmark model is available, pull if not. Record whether
-      // this run is the one downloading it, so a cancel never deletes a model
-      // the user already had.
-      const hadModelBefore = await this._isBenchmarkModelInstalled(ollamaAPIURL)
-      const modelState = {
-        ollamaAPIURL,
-        // Unknown (Ollama didn't answer) counts as "had it": never risk deleting it.
-        hadModelBefore: hadModelBefore !== false,
-        pullStarted: hadModelBefore === false,
-        pullCompleted: false,
-      }
+      // Check if the benchmark model is available, pull if not.
+      const hadModelBefore = installedModels.includes(AI_BENCHMARK_MODEL)
+      const modelState = { ollamaAPIURL, hadModelBefore, pullCompleted: false }
       this.aiModelState = modelState
       this._checkCancelled()
       const ollamaService = new (await import('./ollama_service.js')).OllamaService()
@@ -1161,7 +1156,7 @@ export class BenchmarkService {
       // the progress callback and the cancel signal through to the pull.
       const modelResponse = await ollamaService.ensureModel(
         AI_BENCHMARK_MODEL,
-        hadModelBefore !== false
+        hadModelBefore
           ? undefined
           : (percent) => {
               const rounded = Math.floor(percent)
@@ -1289,17 +1284,6 @@ export class BenchmarkService {
     const estimatedTokens = response.data.response?.split(' ').length * 1.3 || 100
     const tokensPerSecond = estimatedTokens / totalTime
     return { tps: tokensPerSecond, ttft: (totalTime * 1000) / 2 }
-  }
-
-  /** Whether the benchmark model is installed; null if Ollama couldn't be asked. */
-  private async _isBenchmarkModelInstalled(ollamaAPIURL: string): Promise<boolean | null> {
-    try {
-      const tags = await axios.get(`${ollamaAPIURL}/api/tags`, { timeout: 5000 })
-      const models: string[] = (tags.data?.models ?? []).map((m: { name?: string }) => m.name)
-      return models.includes(AI_BENCHMARK_MODEL)
-    } catch {
-      return null
-    }
   }
 
   /**

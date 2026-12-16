@@ -41,7 +41,6 @@ export default function CancelBenchmarkButton({ run }: { run: BenchmarkRunHook }
       >
         {requested ? 'Cancelling...' : 'Cancel Benchmark'}
       </StyledButton>
-      {error && <p className="text-sm text-desert-red">{error}</p>}
       <StyledModal
         open={confirmOpen}
         title="Cancel benchmark?"
@@ -72,6 +71,7 @@ export default function CancelBenchmarkButton({ run }: { run: BenchmarkRunHook }
               </span>
             </label>
           )}
+          {error && <p className="text-sm text-desert-red">{error}</p>}
         </div>
       </StyledModal>
     </div>
