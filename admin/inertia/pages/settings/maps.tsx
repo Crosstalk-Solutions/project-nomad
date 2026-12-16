@@ -63,19 +63,21 @@ export default function MapsManager(props: {
 
   const setupWorldBasemap = useMutation({
     mutationFn: () => api.setupWorldBasemap(),
-    onSuccess: () => {
+    // catchInternal resolves undefined on failure instead of throwing, so onError never fires
+    onSuccess: (res) => {
+      if (!res) {
+        addNotification({
+          type: 'error',
+          message:
+            'Could not download the base map. Please connect this NOMAD to the internet and try again.',
+        })
+        return
+      }
       addNotification({
         type: 'success',
         message: 'Base map downloaded successfully.',
       })
       router.reload({ only: ['maps'] })
-    },
-    onError: () => {
-      addNotification({
-        type: 'error',
-        message:
-          'Could not download the base map. Please connect this NOMAD to the internet and try again.',
-      })
     },
   })
 
