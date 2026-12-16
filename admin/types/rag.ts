@@ -216,3 +216,18 @@ export type FileWarningsResult = {
   ok: boolean
   warnings: Record<string, FileWarning[]>
 }
+/** GET /api/rag/storage — memory the knowledge base needs and how it is stored. */
+export type KbStorageStatus = {
+  level: 'ok' | 'use_compact' | 'too_large'
+  chunks: number
+  storedChunks: number
+  addChunks: number
+  compact: boolean
+  neededBytes: number
+  compactBytes: number
+  fullBytes: number
+  budgetBytes: number
+  totalMemoryBytes: number
+  qdrantStatus: string
+  message: string
+}
