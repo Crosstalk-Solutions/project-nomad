@@ -29,7 +29,7 @@ export default function ModelsPage(props: {
   models: {
     availableModels: NomadOllamaModel[]
     installedModels: NomadInstalledModel[]
-    settings: { chatSuggestionsEnabled: boolean; aiAssistantCustomName: string; remoteOllamaUrl: string; manageRemoteModels: boolean; ollamaFlashAttention: boolean; autoThinking: boolean; tasksModel: string; ragEnabled: boolean; contextWindow: string; minRelevance: number; relevanceCheck: boolean; responseStyle: string }
+    settings: { chatSuggestionsEnabled: boolean; aiAssistantCustomName: string; remoteOllamaUrl: string; manageRemoteModels: boolean; remoteFallbackEnabled: boolean; remoteFallbackModel: string; ollamaFlashAttention: boolean; autoThinking: boolean; tasksModel: string; ragEnabled: boolean; contextWindow: string; minRelevance: number; relevanceCheck: boolean; responseStyle: string }
     /** Effective window per installed model, as resolved by ContextWindowService. */
     resolvedContextWindows?: Record<string, number>
   }
@@ -62,6 +62,38 @@ export default function ModelsPage(props: {
   const [manageRemoteModels, setManageRemoteModels] = useState(props.models.settings.manageRemoteModels)
   const [remoteOllamaError, setRemoteOllamaError] = useState<string | null>(null)
   const [remoteOllamaSaving, setRemoteOllamaSaving] = useState(false)
+  const [remoteFallbackEnabled, setRemoteFallbackEnabled] = useState(
+    props.models.settings.remoteFallbackEnabled
+  )
+  const [remoteFallbackModel, setRemoteFallbackModel] = useState(
+    props.models.settings.remoteFallbackModel
+  )
+  // The page's own model list describes the remote server while one is
+  // configured, so the stand-in picker asks for this machine's models separately.
+  const { data: localModelData } = useQuery({
+    queryKey: ['ollama', 'localModels'],
+    queryFn: () => api.getLocalOllamaModels(),
+    enabled: !!props.models.settings.remoteOllamaUrl && remoteFallbackEnabled,
+    refetchOnWindowFocus: false,
+  })
+  const localModelNames = localModelData?.models ?? []
+  const remoteFallbackModelOptions = [
+    { value: '', label: 'None (only use a model if this machine has the same one)' },
+    ...localModelNames.map((name) => ({ value: name, label: name })),
+    // Keep a saved choice visible even if the local container is down or the
+    // model was since removed, rather than silently showing "None". Until the
+    // list has arrived nothing is known yet, so the name is shown without a verdict.
+    ...(remoteFallbackModel && !localModelNames.includes(remoteFallbackModel)
+      ? [
+          {
+            value: remoteFallbackModel,
+            label: localModelData
+              ? `${remoteFallbackModel} (not found on this machine)`
+              : remoteFallbackModel,
+          },
+        ]
+      : []),
+  ]
 
   async function handleSaveRemoteOllama() {
     setRemoteOllamaError(null)
@@ -528,7 +560,7 @@ export default function ModelsPage(props: {
               )}
             </div>
             {props.models.settings.remoteOllamaUrl && (
-              <div className="mt-4">
+              <div className="mt-4 space-y-4">
                 <Switch
                   checked={manageRemoteModels}
                   onChange={(newVal) => {
@@ -538,6 +570,36 @@ export default function ModelsPage(props: {
                   label="Manage models on the remote server"
                   description="Other programs may use the same server. While this is off, NOMAD does not delete models there, and switching chat models does not unload the models other programs have loaded."
                 />
+                <Switch
+                  checked={remoteFallbackEnabled}
+                  onChange={(newVal) => {
+                    setRemoteFallbackEnabled(newVal)
+                    updateSettingMutation.mutate({ key: 'ai.remoteFallbackEnabled', value: newVal })
+                  }}
+                  label="Use This Machine When the Remote Server Is Unreachable"
+                  description="Keeps the AI Assistant installed on this machine running alongside the remote server. If the remote server cannot be reached, replies come from this machine instead, and switch back by themselves once the remote server answers again. Needs the AI Assistant installed here with at least one chat model, and with the embedding model too if replies should keep using the Knowledge Base. Leave off if the remote server runs on this same machine."
+                />
+                {remoteFallbackEnabled && (
+                  <>
+                    <Select
+                      name="remoteFallbackModel"
+                      label="Stand-in Model"
+                      helpText="The model on this machine that answers when the remote server is unreachable and the model you picked only exists there. Replies written by the stand-in say so."
+                      value={remoteFallbackModel}
+                      options={remoteFallbackModelOptions}
+                      onChange={(newVal) => {
+                        setRemoteFallbackModel(newVal)
+                        updateSettingMutation.mutate({ key: 'ai.remoteFallbackModel', value: newVal })
+                      }}
+                    />
+                    {localModelData && !localModelData.available && (
+                      <p className="text-sm text-text-muted">
+                        The AI Assistant on this machine is not responding, so its models cannot be listed. Install it, or
+                        start it, from the Apps page.
+                      </p>
+                    )}
+                  </>
+                )}
               </div>
             )}
           </div>

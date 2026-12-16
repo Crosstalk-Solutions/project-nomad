@@ -21,7 +21,7 @@ import { NOMAD_API_DEFAULT_BASE_URL } from '../../constants/misc.js'
 import KVStore from '#models/kv_store'
 import { remoteDeleteRefusal, remoteModelsProtected, remotePullRefusal } from '../utils/remote_models.js'
 import { resolveAiBackend } from '#services/ai_backend_service'
-import type { AiBackend } from '../utils/ai_backend.js'
+import { pickFallbackModel, type AiBackend } from '../utils/ai_backend.js'
 import type { ModelCapabilities } from '../utils/model_capabilities.js'
 import {
   installedModelsFromOpenAIResponse,
@@ -208,6 +208,9 @@ export class OllamaService {
   private ollama: Ollama | null = null
   private baseUrl: string | null = null
   private backend: AiBackend | null = null
+  // Names of the models in the local container, fetched once per instance while
+  // it stands in for an unreachable remote (see resolveModelForBackend).
+  private fallbackLocalModels: Promise<string[]> | null = null
   private initPromise: Promise<void> | null = null
   private isOllamaNative: boolean | null = null
   private nativeProbe: Promise<boolean> | null = null
@@ -228,7 +231,8 @@ export class OllamaService {
   private async _initialize() {
     if (!this.initPromise) {
       this.initPromise = (async () => {
-        // A remote server (remote Ollama, LM Studio, llama.cpp, etc.) wins over the local container.
+        // A remote server (remote Ollama, LM Studio, llama.cpp, etc.) wins over the local container,
+        // unless it is unreachable and ai.remoteFallbackEnabled lets the local container stand in.
         const backend = await resolveAiBackend()
         if (!backend) {
           throw new Error('Ollama service is not installed or running.')
@@ -689,8 +693,45 @@ export class OllamaService {
     return params
   }
 
+  /**
+   * The model that will actually answer a request for `requested` on this
+   * instance's backend.
+   *
+   * Identity everywhere except during a fallback, where the local container is
+   * standing in for an unreachable remote server and the requested model may
+   * only exist on that server; see pickFallbackModel for the rule. Applied inside
+   * chat()/chatStream() so every caller is covered — not only the chat turn but
+   * the ancillary calls (titles, suggestions, query rewriting, the relevance
+   * check), which name the Tasks Model or the last-used chat model and would
+   * otherwise fail for the whole outage. Public so the chat controller can ask
+   * up front and tell the user which model replied.
+   */
+  public async resolveModelForBackend(
+    requested: string
+  ): Promise<{ model: string; substituted: boolean; fallback: boolean }> {
+    await this._ensureDependencies()
+    if (this.backend?.kind !== 'fallback') {
+      return { model: requested, substituted: false, fallback: false }
+    }
+    if (!this.fallbackLocalModels) {
+      // Embedding models included: they are not chat models, but excluding them
+      // here would only turn "requested the embedding model" into a swap.
+      this.fallbackLocalModels = this.getModels(true)
+        .then((models) => (models || []).map((model) => model.name))
+        .catch(() => [] as string[])
+    }
+    const picked = pickFallbackModel({
+      requested,
+      localModels: await this.fallbackLocalModels,
+      standIn: await KVStore.getValue('ai.remoteFallbackModel'),
+    })
+    return { ...picked, fallback: true }
+  }
+
   public async chat(chatRequest: ChatInput): Promise<NomadChatResponse> {
     await this._ensureDependencies()
+    const answering = await this.resolveModelForBackend(chatRequest.model)
+    chatRequest = { ...chatRequest, model: answering.model }
     if (await this._isNativeBackend()) {
       return this._chatNative(chatRequest)
     }
@@ -781,6 +822,8 @@ export class OllamaService {
 
   public async chatStream(chatRequest: ChatInput): Promise<AsyncIterable<NomadChatStreamChunk>> {
     await this._ensureDependencies()
+    const answering = await this.resolveModelForBackend(chatRequest.model)
+    chatRequest = { ...chatRequest, model: answering.model }
     if (await this._isNativeBackend()) {
       return this._chatStreamNative(chatRequest)
     }

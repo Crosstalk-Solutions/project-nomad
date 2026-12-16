@@ -75,6 +75,8 @@ export default class SettingsController {
     const chatSuggestionsEnabled = await KVStore.getValue('chat.suggestionsEnabled')
     const aiAssistantCustomName = await KVStore.getValue('ai.assistantCustomName')
     const remoteOllamaUrl = await KVStore.getValue('ai.remoteOllamaUrl')
+    const remoteFallbackEnabled = await KVStore.getValue('ai.remoteFallbackEnabled')
+    const remoteFallbackModel = await KVStore.getValue('ai.remoteFallbackModel')
     const ollamaFlashAttention = await KVStore.getValue('ai.ollamaFlashAttention')
     const manageRemoteModels = await KVStore.getValue('ai.manageRemoteModels')
     const autoThinking = await KVStore.getValue('ai.autoThinking')
@@ -105,6 +107,8 @@ export default class SettingsController {
           chatSuggestionsEnabled: chatSuggestionsEnabled ?? false,
           aiAssistantCustomName: aiAssistantCustomName ?? '',
           remoteOllamaUrl: remoteOllamaUrl ?? '',
+          remoteFallbackEnabled: remoteFallbackEnabled ?? false,
+          remoteFallbackModel: remoteFallbackModel ?? '',
           ollamaFlashAttention: ollamaFlashAttention ?? true,
           manageRemoteModels: manageRemoteModels ?? false,
           autoThinking: autoThinking ?? false,
