@@ -320,7 +320,11 @@ export class OllamaService {
    * (the embedding model, the benchmark model); a download the user asked for goes through
    * downloadModel. A server NOMAD doesn't own is left alone unless ai.manageRemoteModels is on (#1699).
    */
-  public async ensureModel(model: string): Promise<{ success: boolean; message: string }> {
+  public async ensureModel(
+    model: string,
+    progressCallback?: (percent: number, bytes?: { downloadedBytes: number; totalBytes: number }) => void,
+    signal?: AbortSignal
+  ): Promise<{ success: boolean; message: string }> {
     await this._ensureDependencies()
     const installed = await this.getModels(true)
     if (installed.some((m) => m.name === model)) {
@@ -329,7 +333,7 @@ export class OllamaService {
     if (remoteModelsProtected(this.backend, await KVStore.getValue('ai.manageRemoteModels'))) {
       return { success: false, message: remotePullRefusal(model, this.baseUrl!) }
     }
-    return this.downloadModel(model)
+    return this.downloadModel(model, progressCallback, signal)
   }
 
   /**
@@ -534,15 +538,24 @@ export class OllamaService {
       logger.info(`[OllamaService] Model "${model}" downloaded successfully.`)
       return { success: true, message: 'Model downloaded successfully.' }
     } catch (error) {
-      // Detect axios cancel (signal-triggered abort). Don't broadcast an error event for
-      // user-initiated cancels — the cancel handler in DownloadService already broadcasts
-      // a cancelled state. Returning retryable: false prevents BullMQ retries.
+      // Detect axios cancel (signal-triggered abort). Broadcast the cancelled state (percent -2)
+      // so an open Models page drops the row: DownloadService also sends one for queued
+      // downloads (the hook just deletes the row, so a duplicate is harmless), but nothing
+      // else does for a pull aborted by a cancelled benchmark. Returning retryable: false
+      // prevents BullMQ retries.
       const isCancelled =
         axios.isCancel(error) ||
         (error as any)?.code === 'ERR_CANCELED' ||
         (error as any)?.name === 'CanceledError'
       if (isCancelled) {
         logger.info(`[OllamaService] Model "${model}" download cancelled by user.`)
+        transmit.broadcast(BROADCAST_CHANNELS.OLLAMA_MODEL_DOWNLOAD, {
+          model,
+          ...(jobId ? { jobId } : {}),
+          percent: -2,
+          status: 'cancelled',
+          timestamp: new Date().toISOString(),
+        })
         return { success: false, message: 'Download cancelled', retryable: false }
       }
 

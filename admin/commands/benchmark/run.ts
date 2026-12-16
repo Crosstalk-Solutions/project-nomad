@@ -100,6 +100,11 @@ export default class BenchmarkRun extends BaseCommand {
     } catch (error) {
       this.logger.error(`Benchmark failed: ${error.message}`)
       this.exitCode = 1
+    } finally {
+      // The run's cancel watch uses the shared queue Redis connection; close it so the
+      // command can exit. disconnect() doesn't wait on the server, so an outage can't stall it.
+      const { default: queueConfig } = await import('#config/queue')
+      queueConfig.connection.disconnect()
     }
   }
 }
