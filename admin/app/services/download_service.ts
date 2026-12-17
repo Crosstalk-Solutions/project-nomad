@@ -8,7 +8,7 @@ import { DownloadDrugDataJob } from '#jobs/download_drug_data_job'
 import { DownloadJobWithProgress, DownloadProgressData, RunDownloadJobParams } from '../../types/downloads.js'
 import type { Job, Queue } from 'bullmq'
 import { normalize } from 'path'
-import { deleteFileIfExists } from '../utils/fs.js'
+import { deleteFileIfExists, getFileStatsIfExists } from '../utils/fs.js'
 import transmit from '@adonisjs/transmit/services/main'
 import { BROADCAST_CHANNELS } from '../../constants/broadcast.js'
 
@@ -84,7 +84,8 @@ export class DownloadService {
       const parsed = this.parseProgress(job.progress)
       return {
         jobId: job.id!.toString(),
-        url: job.data.sourceUrl,
+        // sourceUrl is the ~125 GB planet archive, not something to open in a browser.
+        url: '',
         progress: parsed.percent,
         filepath: job.data.outputFilepath ? normalize(job.data.outputFilepath) : '',
         filetype: job.data.filetype || 'map',
@@ -214,6 +215,21 @@ export class DownloadService {
         await RunDownloadJob.dispatch(params)
         return { success: true, message: `Retrying download for ${params.url}` }
       }
+    }
+
+    const extractJob = await this.queueService.getQueue(RunExtractPmtilesJob.queue).getJob(jobId)
+    if (extractJob) {
+      const params = extractJob.data as RunExtractPmtilesJobParams
+      // The region file lives in the container's temp dir, so a restart removes it.
+      if (!(await getFileStatsIfExists(params.regionFilepath))) {
+        return {
+          success: false,
+          message: 'Cannot retry: the region selection is gone. Start it again from Choose Countries.',
+        }
+      }
+      // dispatch() removes the failed job and re-adds it under the same id.
+      await RunExtractPmtilesJob.dispatch(params)
+      return { success: true, message: `Retrying extract for ${params.title ?? params.outputFilepath}` }
     }
 
     return { success: false, message: 'Failed job not found. It may have already been dismissed.' }
