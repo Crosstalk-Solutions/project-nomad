@@ -127,6 +127,13 @@ export class DownloadService {
     const drugDownloads = drugInFlight
       ? [drugInFlight].map(({ job, state }) => {
           const parsed = this.parseProgress(job.progress)
+          // A continuation waiting out its pacing delay (#1779) has no progress of its
+          // own yet: show the parts already downloaded rather than dropping to 0%.
+          if (!parsed.percent && job.data.partIndex && job.data.totalParts) {
+            parsed.percent = Math.floor((job.data.partIndex / job.data.totalParts) * 100)
+            const recorded: Array<{ bytes?: number }> = job.data.recordedParts ?? []
+            parsed.downloadedBytes ??= recorded.reduce((sum, p) => sum + (p.bytes || 0), 0)
+          }
           return {
             jobId: DownloadDrugDataJob.jobId,
             url: 'https://api.fda.gov/download.json',

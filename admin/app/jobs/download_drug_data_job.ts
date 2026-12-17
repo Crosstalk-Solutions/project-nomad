@@ -17,6 +17,19 @@ export const STORAGE_BASE = join(process.cwd(), 'storage', 'drug-data')
 const MANIFEST_URL = 'https://api.fda.gov/download.json'
 
 /**
+ * openFDA's CDN (download.open.fda.gov) answers 429 Too Many Requests when the
+ * ~140 MB parts are fetched back to back, and three retries 5 and 10 seconds
+ * apart all land inside its rate-limit window, so the download failed (#1779).
+ * Retries now wait 1, 2, 4, 8, then 16 minutes, and the next part waits
+ * PART_PACING_MS after a part that was actually transferred.
+ */
+const DOWNLOAD_RETRY = {
+  attempts: 6,
+  backoff: { type: 'exponential' as const, delay: 60_000 },
+}
+const PART_PACING_MS = 45_000
+
+/**
  * Phase A — Download (network-only failure domain).
  *
  * Pass 0 fetches the openFDA manifest; each later pass downloads ONE part to
@@ -78,8 +91,7 @@ export class DownloadDrugDataJob {
         { autoChain, resourceMeta } satisfies DownloadDrugDataJobParams,
         {
           jobId: this.jobId,
-          attempts: 3,
-          backoff: { type: 'exponential', delay: 5000 },
+          ...DOWNLOAD_RETRY,
           removeOnComplete: { count: 5 },
           removeOnFail: { count: 5 },
         }
@@ -184,11 +196,15 @@ export class DownloadDrugDataJob {
 
     logger.info(`[DownloadDrugDataJob] ${partition.file} → ${zipPath}`)
     let partBytes = 0
+    let alreadyOnDisk = false
     await doResumableDownload({
       url: partition.file,
       filepath: zipPath,
       timeout: 300_000, // 5-minute per-chunk timeout
       allowedMimeTypes: [], // skip MIME check — zip content-type varies across CDNs
+      onComplete: async (_url, _filepath, { alreadyComplete }) => {
+        alreadyOnDisk = alreadyComplete
+      },
       onProgress: (progress) => {
         partBytes = progress.downloadedBytes
         const downloadFraction = progress.downloadedBytes / (progress.totalBytes || 1)
@@ -238,8 +254,9 @@ export class DownloadDrugDataJob {
       }
 
       await queue.add(DownloadDrugDataJob.key, continuationParams, {
-        attempts: 3,
-        backoff: { type: 'exponential', delay: 5000 },
+        ...DOWNLOAD_RETRY,
+        // A Retry finds most parts already on disk; only pace after a real transfer.
+        delay: alreadyOnDisk ? 0 : PART_PACING_MS,
         removeOnComplete: { count: 5 },
         removeOnFail: { count: 5 },
       })
