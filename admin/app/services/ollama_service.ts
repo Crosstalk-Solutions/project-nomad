@@ -4,7 +4,7 @@ import type { ChatCompletionChunk, ChatCompletionMessageParam } from 'openai/res
 import type { Stream } from 'openai/streaming.js'
 import { Ollama } from 'ollama'
 import { ThinkTagSplitter, normalizeNonStreamed } from '../utils/think_stream.js'
-import { readContextLength, readModelfileNumCtx, withheldKvHeadsKey } from '../utils/context_window.js'
+import { readContextLength, readModelfileNumCtx, withheldKvLayoutKeys } from '../utils/context_window.js'
 import { compatSamplerParams, nativeSamplerOptions, readModelfileSamplers } from '../utils/sampler.js'
 import { NomadOllamaModel, SamplerProfile } from '../../types/ollama.js'
 import { EMBEDDING_MODEL_NAME, FALLBACK_RECOMMENDED_OLLAMA_MODELS } from '../../constants/ollama.js'
@@ -939,11 +939,11 @@ export class OllamaService {
         { timeout: 5000 }
       )
       const data = response.data ?? {}
-      const kvHeadsKey = withheldKvHeadsKey(data.model_info)
-      if (kvHeadsKey) {
+      const withheldKeys = withheldKvLayoutKeys(data.model_info)
+      if (withheldKeys.length > 0) {
         data.model_info = {
           ...data.model_info,
-          [kvHeadsKey]: await this._fetchVerboseModelInfoKey(modelName, kvHeadsKey),
+          ...(await this._fetchVerboseModelInfoKeys(modelName, withheldKeys)),
         }
       }
       const info: NomadModelInfo = {
@@ -965,23 +965,27 @@ export class OllamaService {
   }
 
   /**
-   * One key of a model's metadata as `/api/show` returns it with `verbose`.
+   * Some keys of a model's metadata as `/api/show` returns them with `verbose`.
    *
    * The verbose response carries the whole tokenizer, megabytes of it, so it is
    * fetched only when the plain response withheld something the KV cost needs and
-   * only that key is kept. Undefined on failure, which leaves the KV cost to the
+   * only those keys are kept. Empty on failure, which leaves the KV cost to the
    * fallbacks in computeKvBytesPerToken.
    */
-  private async _fetchVerboseModelInfoKey(modelName: string, key: string): Promise<unknown> {
+  private async _fetchVerboseModelInfoKeys(
+    modelName: string,
+    keys: string[]
+  ): Promise<Record<string, unknown>> {
     try {
       const response = await axios.post(
         `${this.baseUrl}/api/show`,
         { model: modelName, verbose: true },
         { timeout: 15000 }
       )
-      return response.data?.model_info?.[key]
+      const verbose = response.data?.model_info ?? {}
+      return Object.fromEntries(keys.map((key) => [key, verbose[key]]))
     } catch {
-      return undefined
+      return {}
     }
   }
 
