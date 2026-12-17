@@ -3,6 +3,11 @@ import { access, mkdir, constants } from 'node:fs/promises'
 import logger from '@adonisjs/core/services/logger'
 import { QueueService } from '#services/queue_service'
 import { doResumableDownload } from '../utils/downloads.js'
+import {
+  drugDownloadContinuationOptions,
+  drugDownloadJobOptions,
+  HttpStatusError,
+} from '../utils/drug_download_retry.js'
 import { parseDrugLabelManifest, partZipPath, manifestBytesTotal } from '../../util/drug_labels.js'
 import type {
   DownloadDrugDataJobParams,
@@ -77,10 +82,7 @@ export class DownloadDrugDataJob {
         { autoChain, resourceMeta } satisfies DownloadDrugDataJobParams,
         {
           jobId: this.jobId,
-          attempts: 3,
-          backoff: { type: 'exponential', delay: 5000 },
-          removeOnComplete: { count: 5 },
-          removeOnFail: { count: 5 },
+          ...drugDownloadJobOptions(),
         }
       )
       return { job, created: true, message: 'Drug data download dispatched' }
@@ -236,14 +238,11 @@ export class DownloadDrugDataJob {
         resourceMeta,
       }
 
-      await queue.add(DownloadDrugDataJob.key, continuationParams, {
-        attempts: 3,
-        backoff: { type: 'exponential', delay: 5000 },
-        removeOnComplete: { count: 5 },
-        removeOnFail: { count: 5 },
-      })
+      const continuationOptions = drugDownloadContinuationOptions(partBytes)
+      await queue.add(DownloadDrugDataJob.key, continuationParams, continuationOptions)
       logger.info(
-        `[DownloadDrugDataJob] Dispatched continuation for part ${nextIndex + 1}/${totalParts}`
+        `[DownloadDrugDataJob] Dispatched continuation for part ${nextIndex + 1}/${totalParts}` +
+          (continuationOptions.delay ? ` (delayed ${continuationOptions.delay / 1000}s)` : '')
       )
     } else {
       // Last part — write the download-state marker. Parts stay on disk until a
@@ -309,7 +308,11 @@ export class DownloadDrugDataJob {
     try {
       const resp = await fetch(MANIFEST_URL)
       if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status} from ${MANIFEST_URL}`)
+        throw new HttpStatusError(
+          `HTTP ${resp.status} from ${MANIFEST_URL}`,
+          resp.status,
+          resp.headers.get('retry-after')
+        )
       }
       json = await resp.json()
     } catch (err) {

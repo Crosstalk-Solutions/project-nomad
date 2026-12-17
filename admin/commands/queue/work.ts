@@ -15,6 +15,7 @@ import { ContentAutoUpdateJob } from '#jobs/content_auto_update_job'
 import { DownloadDrugDataJob } from '#jobs/download_drug_data_job'
 import { IngestDrugDataJob } from '#jobs/ingest_drug_data_job'
 import { stallOptionsForQueue, type StallOptions } from '../../app/utils/queue_stall_options.js'
+import { backoffStrategyForQueue } from '../../app/utils/drug_download_retry.js'
 
 export default class QueueWork extends BaseCommand {
   static commandName = 'queue:work'
@@ -55,6 +56,7 @@ export default class QueueWork extends BaseCommand {
     // Create a worker for each queue
     for (const queueName of queuesToProcess) {
       const stall = this.getStallOptionsForQueue(queueName)
+      const backoffStrategy = this.getBackoffStrategyForQueue(queueName)
       const worker = new Worker(
         queueName,
         async (job) => {
@@ -77,6 +79,7 @@ export default class QueueWork extends BaseCommand {
           ...(stall.maxStalledCount !== undefined
             ? { maxStalledCount: stall.maxStalledCount }
             : {}),
+          ...(backoffStrategy ? { settings: { backoffStrategy } } : {}),
           autorun: true,
         }
       )
@@ -229,6 +232,16 @@ export default class QueueWork extends BaseCommand {
       download: RunDownloadJob.queue,
       drugDownload: DownloadDrugDataJob.queue,
       drugIngest: IngestDrugDataJob.queue,
+    })
+  }
+
+  /**
+   * Per-queue BullMQ custom backoff strategy. See `drug_download_retry.ts` for
+   * how `drug-download` handles HTTP 429/503 and `Retry-After` from openFDA.
+   */
+  private getBackoffStrategyForQueue(queueName: string) {
+    return backoffStrategyForQueue(queueName, {
+      drugDownload: DownloadDrugDataJob.queue,
     })
   }
 
