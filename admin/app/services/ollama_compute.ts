@@ -255,6 +255,73 @@ export function clearOllamaStartupLogCache(): void {
 }
 
 /**
+ * Where the startup-log `inference compute` lines are remembered between admin
+ * restarts (#1637). Since #1419 Docker rotates nomad_ollama's log at 3 x 10 MB, and
+ * under knowledge-base indexing Ollama writes enough to rotate the startup line
+ * away within about an hour. Without it, Settings > System reported a working GPU
+ * as inaccessible and the context window was sized for CPU. The in-memory cache
+ * above only lasts for this admin process, so the lines also go to the KV store,
+ * tagged with the container start they came from.
+ */
+export type StartupComputeStore = {
+  get(): Promise<string | null>
+  set(value: string): Promise<void>
+}
+
+const kvStartupComputeStore: StartupComputeStore = {
+  async get() {
+    const KVStore = (await import('#models/kv_store')).default
+    return KVStore.getValue('ai.ollamaStartupCompute')
+  },
+  async set(value) {
+    const KVStore = (await import('#models/kv_store')).default
+    await KVStore.setValue('ai.ollamaStartupCompute', value)
+  },
+}
+
+let startupComputeStore: StartupComputeStore = kvStartupComputeStore
+
+/** Test hook: swap the store the startup lines are remembered in (null restores the KV store). */
+export function setStartupComputeStore(store: StartupComputeStore | null): void {
+  startupComputeStore = store ?? kvStartupComputeStore
+}
+
+/**
+ * The `inference compute` lines of a log read, or '' when it holds none. Each is
+ * cut to start at its `time=` field, dropping the 8-byte stream header Docker puts
+ * in front of every line of a non-TTY container's log.
+ */
+function inferenceLines(logText: string): string {
+  return logText
+    .split('\n')
+    .filter((line) => line.includes(INFERENCE_LINE_MARKER))
+    .map((line) => {
+      const start = line.indexOf('time=')
+      return start > 0 ? line.slice(start) : line
+    })
+    .join('\n')
+}
+
+/** Remember a container start's `inference compute` lines. Failures are ignored. */
+async function rememberStartupCompute(key: string, lines: string): Promise<void> {
+  try {
+    await startupComputeStore.set(JSON.stringify({ key, lines }))
+  } catch {}
+}
+
+/** The remembered `inference compute` lines for this container start, if any. */
+async function recallStartupCompute(key: string): Promise<string> {
+  try {
+    const raw = await startupComputeStore.get()
+    if (!raw) return ''
+    const saved = JSON.parse(raw)
+    return saved?.key === key && typeof saved.lines === 'string' ? saved.lines : ''
+  } catch {
+    return ''
+  }
+}
+
+/**
  * Read nomad_ollama's logs from its startup window (the five minutes after it
  * booted), where the "inference compute" line is emitted. A tail:N read is
  * fragile here: under embedding load the container writes >1000 lines/min,
@@ -272,6 +339,11 @@ export function clearOllamaStartupLogCache(): void {
  *   - a final read (see isStartupLogReadFinal) is cached per container start, so
  *     the log is scanned once per container life rather than on every page load.
  *     A read that times out keeps running and lands in the cache when it finishes.
+ *
+ * The `inference compute` lines of each container start are also remembered in
+ * the KV store, and returned when a later read comes back without them: rotated
+ * out of the log (#1637) or timed out. They are only reused for the same
+ * container id and StartedAt, so a restarted or recreated Ollama is read afresh.
  */
 export async function readOllamaStartupLogs(
   container: Docker.Container,
@@ -296,9 +368,11 @@ export async function readOllamaStartupLogs(
         since: startedAtSec,
         until: startedAtSec + STARTUP_WINDOW_SEC,
       }).then(
-        (text) => {
+        async (text) => {
           // Only a final read is worth keeping; anything else is retried next call.
           if (!isStartupLogReadFinal(text, startedAtSec)) startupLogReads.delete(key)
+          const lines = inferenceLines(text)
+          if (lines) await rememberStartupCompute(key, lines)
           return text
         },
         () => {
@@ -308,7 +382,11 @@ export async function readOllamaStartupLogs(
       )
       startupLogReads.set(key, read)
     }
-    return await withTimeout(read, timeoutMs, '')
+    const text = await withTimeout(read, timeoutMs, '')
+    // The line rotated out of the log, or the read timed out: fall back to what
+    // this same container start reported when it was still there.
+    if (text.includes(INFERENCE_LINE_MARKER)) return text
+    return (await recallStartupCompute(key)) || text
   } catch {
     return ''
   }

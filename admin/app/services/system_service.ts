@@ -235,6 +235,23 @@ export class SystemService {
     }
   }
 
+  /**
+   * Whether the local Ollama is holding any model at least partly in VRAM, from
+   * /api/ps. False when nothing is loaded or Ollama can't be reached, so it can
+   * only ever clear a GPU warning, never raise one.
+   */
+  private async _ollamaHasModelInVram(): Promise<boolean> {
+    try {
+      const ollamaUrl = await this.dockerService.getServiceURL(SERVICE_NAMES.OLLAMA)
+      if (!ollamaUrl) return false
+      const response = await axios.get(new URL('/api/ps', ollamaUrl).toString(), { timeout: 3000 })
+      const models = Array.isArray(response.data?.models) ? response.data.models : []
+      return models.some((model: { size_vram?: number | string }) => Number(model.size_vram) > 0)
+    } catch {
+      return false
+    }
+  }
+
   async getExternalOllamaGpuInfo(): Promise<Array<{
     vendor: string
     model: string
@@ -671,6 +688,12 @@ export class SystemService {
               } else {
                 gpuHealth.status = 'ollama_not_installed'
               }
+            } else if (await this._ollamaHasModelInVram()) {
+              // No startup line to read (never seen, rotated out and not remembered),
+              // but a model Ollama is holding in VRAM proves the GPU works (#1637).
+              // The VRAM size stays unknown, so no controller is reported from here.
+              gpuHealth.status = 'ok'
+              gpuHealth.ollamaGpuAccessible = true
             } else {
               gpuHealth.status = 'passthrough_failed'
               logger.warn(

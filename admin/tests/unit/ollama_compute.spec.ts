@@ -6,6 +6,7 @@ import {
   clearOllamaStartupLogCache,
   isStartupLogReadFinal,
   readOllamaStartupLogs,
+  setStartupComputeStore,
   withTimeout,
   diagnoseAmdCpuFallback,
   diffAmdOllamaConfig,
@@ -255,6 +256,27 @@ test('diagnoseAmdCpuFallback on the #1377 box: keeps the hand-set override, flag
 
 const INFERENCE_LINE = 'msg="inference compute" id=0 library=ROCm compute=gfx1030 name=ROCm0'
 
+/** In-memory stand-in for the KV store the startup lines are remembered in. */
+function memoryStore() {
+  let value: string | null = null
+  return {
+    get: async () => value,
+    set: async (v: string) => {
+      value = v
+    },
+    peek: () => value,
+  }
+}
+let store = memoryStore()
+setStartupComputeStore(store)
+
+/** Forget every cached read and everything remembered, between tests. */
+function resetProbeState() {
+  clearOllamaStartupLogCache()
+  store = memoryStore()
+  setStartupComputeStore(store)
+}
+
 /** Fake dockerode container whose logs() resolves after `delayMs` with `text`. */
 function fakeContainer(text: string, delayMs = 0, id = 'abc') {
   const calls: Array<Record<string, unknown>> = []
@@ -294,7 +316,7 @@ test('withTimeout resolves to the fallback when the promise is slower', async ()
 })
 
 test('a slow log read times out as empty instead of hanging the caller', async () => {
-  clearOllamaStartupLogCache()
+  resetProbeState()
   const container = fakeContainer(INFERENCE_LINE, 200)
   const started = Date.now()
   const text = await readOllamaStartupLogs(container, startedAgo(3600), 20)
@@ -303,7 +325,7 @@ test('a slow log read times out as empty instead of hanging the caller', async (
 })
 
 test('a timed-out read keeps running and serves the next call from cache', async () => {
-  clearOllamaStartupLogCache()
+  resetProbeState()
   const container = fakeContainer(INFERENCE_LINE, 50)
   const inspect = startedAgo(3600)
   assert.equal(await readOllamaStartupLogs(container, inspect, 5), '')
@@ -313,7 +335,7 @@ test('a timed-out read keeps running and serves the next call from cache', async
 })
 
 test('a final read is reused for the same container start', async () => {
-  clearOllamaStartupLogCache()
+  resetProbeState()
   const container = fakeContainer(INFERENCE_LINE)
   const inspect = startedAgo(3600)
   await readOllamaStartupLogs(container, inspect)
@@ -322,7 +344,7 @@ test('a final read is reused for the same container start', async () => {
 })
 
 test('a restart (new StartedAt) reads the log again', async () => {
-  clearOllamaStartupLogCache()
+  resetProbeState()
   const container = fakeContainer(INFERENCE_LINE)
   await readOllamaStartupLogs(container, startedAgo(3600))
   await readOllamaStartupLogs(container, startedAgo(10))
@@ -330,7 +352,7 @@ test('a restart (new StartedAt) reads the log again', async () => {
 })
 
 test('an open window without the inference line is not cached', async () => {
-  clearOllamaStartupLogCache()
+  resetProbeState()
   const container = fakeContainer('starting up...')
   const inspect = startedAgo(10)
   await readOllamaStartupLogs(container, inspect)
@@ -339,7 +361,7 @@ test('an open window without the inference line is not cached', async () => {
 })
 
 test('a failed read returns empty and is retried', async () => {
-  clearOllamaStartupLogCache()
+  resetProbeState()
   let calls = 0
   const container = {
     id: 'abc',
@@ -355,11 +377,79 @@ test('a failed read returns empty and is retried', async () => {
 })
 
 test('the startup window is requested as since/until around StartedAt', async () => {
-  clearOllamaStartupLogCache()
+  resetProbeState()
   const container = fakeContainer(INFERENCE_LINE)
   const inspect = startedAgo(3600)
   await readOllamaStartupLogs(container, inspect)
   const since = Math.floor(new Date(inspect.State.StartedAt).getTime() / 1000)
   assert.equal(container.calls[0].since, since)
   assert.equal(container.calls[0].until, since + 300)
+})
+
+test('the inference line is remembered with the container start it came from (#1637)', async () => {
+  resetProbeState()
+  const container = fakeContainer('noise\n' + INFERENCE_LINE + '\nmore noise')
+  const inspect = startedAgo(3600)
+  await readOllamaStartupLogs(container, inspect)
+  const saved = JSON.parse(store.peek()!)
+  assert.equal(saved.lines, INFERENCE_LINE)
+  assert.equal(saved.key, `abc:${Math.floor(new Date(inspect.State.StartedAt).getTime() / 1000)}`)
+})
+
+test('Docker stream headers are not saved with the remembered line', async () => {
+  resetProbeState()
+  const line = 'time=2026-11-18T23:58:01.000Z level=INFO ' + INFERENCE_LINE
+  // Docker prefixes each line of a non-TTY log with an 8-byte header (stream, size).
+  const framed = String.fromCharCode(2, 0, 0, 0, 0, 0, 1, 28) + line
+  await readOllamaStartupLogs(fakeContainer(framed), startedAgo(3600))
+  assert.equal(JSON.parse(store.peek()!).lines, line)
+})
+
+test('a line rotated out of the log is recalled after an admin restart (#1637)', async () => {
+  resetProbeState()
+  const inspect = startedAgo(7200)
+  await readOllamaStartupLogs(fakeContainer(INFERENCE_LINE), inspect)
+  // A new admin process: the in-memory cache is gone and the log has rotated.
+  clearOllamaStartupLogCache()
+  const rotated = fakeContainer('slot select: ... (runner output only)')
+  const text = await readOllamaStartupLogs(rotated, inspect)
+  assert.equal(text, INFERENCE_LINE)
+  assert.equal(classifyOllamaComputeBackend(text), 'gpu')
+})
+
+test('a timed-out read falls back to the remembered line', async () => {
+  resetProbeState()
+  const inspect = startedAgo(7200)
+  await readOllamaStartupLogs(fakeContainer(INFERENCE_LINE), inspect)
+  clearOllamaStartupLogCache()
+  assert.equal(await readOllamaStartupLogs(fakeContainer('', 200), inspect, 20), INFERENCE_LINE)
+})
+
+test('a remembered line is not reused after Ollama restarts', async () => {
+  resetProbeState()
+  await readOllamaStartupLogs(fakeContainer(INFERENCE_LINE), startedAgo(7200))
+  clearOllamaStartupLogCache()
+  assert.equal(await readOllamaStartupLogs(fakeContainer('no line'), startedAgo(3600)), 'no line')
+  // Nor for a recreated container with a different id.
+  clearOllamaStartupLogCache()
+  assert.equal(
+    await readOllamaStartupLogs(fakeContainer('no line', 0, 'def'), startedAgo(7200, 'def')),
+    'no line'
+  )
+})
+
+test('a store that fails is ignored rather than breaking the probe', async () => {
+  clearOllamaStartupLogCache()
+  setStartupComputeStore({
+    get: async () => {
+      throw new Error('db down')
+    },
+    set: async () => {
+      throw new Error('db down')
+    },
+  })
+  assert.equal(await readOllamaStartupLogs(fakeContainer(INFERENCE_LINE), startedAgo(3600)), INFERENCE_LINE)
+  clearOllamaStartupLogCache()
+  assert.equal(await readOllamaStartupLogs(fakeContainer('no line'), startedAgo(3600)), 'no line')
+  resetProbeState()
 })
