@@ -48,6 +48,9 @@ export const KV_STORE_SCHEMA = {
   'contentAutoUpdate.windowResetAt':     'string',
   'ui.hasVisitedEasySetup':     'boolean',
   'ui.theme':                   'string',
+  // Shows the "Search all books" bar on the Command Center (#1519). Unset/null means
+  // shown; the bar's X and the Content Manager switch store false to hide it.
+  'ui.librarySearchEnabled':    'boolean',
   // Reverse-proxy / local-DNS override for the Settings sidebar's "Service Logs &
   // Metrics" entry. Dozzle is a management-compose container, not a `services` row,
   // so the per-app `custom_url` column (#991) has nothing to attach to and the link

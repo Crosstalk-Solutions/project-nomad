@@ -11,6 +11,8 @@ import useServiceInstalledStatus from '~/hooks/useServiceInstalledStatus'
 import Alert from '~/components/Alert'
 import { useNotifications } from '~/context/NotificationContext'
 import ZimUploader from '~/components/ZimUploader'
+import Switch from '~/components/inputs/Switch'
+import { useSystemSetting } from '~/hooks/useSystemSetting'
 import { ZimFileWithMetadata } from '../../../../types/zim'
 import { SERVICE_NAMES } from '../../../../constants/service_names'
 import { formatBytes } from '~/lib/util'
@@ -27,6 +29,23 @@ export default function ZimPage() {
   const [sortKey, setSortKey] = useState<SortKey>('size')
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc')
   const [showUploader, setShowUploader] = useState(false)
+
+  // "Search all books" bar on the Command Center (#1519). Unset means shown.
+  const librarySearchSetting = useSystemSetting({ key: 'ui.librarySearchEnabled' })
+  const librarySearchEnabled = String(librarySearchSetting.data?.value) !== 'false'
+  const librarySearchMutation = useMutation({
+    mutationFn: async (enabled: boolean) => {
+      const res = await api.updateSetting('ui.librarySearchEnabled', enabled)
+      if (!res?.success) throw new Error('Failed to save the setting')
+      return res
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['system-setting', 'ui.librarySearchEnabled'] })
+    },
+    onError: () => {
+      addNotification({ type: 'error', message: 'Could not save the search bar setting.' })
+    },
+  })
   const { data, isLoading } = useQuery<ZimFileWithMetadata[]>({
     queryKey: ['zim-files'],
     queryFn: getFiles,
@@ -159,6 +178,18 @@ export default function ZimPage() {
               )}
             </div>
           </div>
+          {isInstalled && (
+            <div className="mt-4 max-w-2xl">
+              <Switch
+                id="library-search-enabled"
+                label="Show the search bar on the Command Center"
+                description="Full-text search across all your books from the home screen."
+                checked={librarySearchEnabled}
+                disabled={librarySearchSetting.isLoading || librarySearchMutation.isPending}
+                onChange={(checked) => librarySearchMutation.mutate(checked)}
+              />
+            </div>
+          )}
           {showUploader && (
             <div className="mt-6">
               <p className="text-text-muted text-sm mb-3">

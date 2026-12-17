@@ -25,6 +25,7 @@ import WhatsNewBanner from '~/components/WhatsNewBanner'
 import { SERVICE_NAMES } from '../../constants/service_names'
 import LinkTileModal from '~/components/LinkTileModal'
 import LibrarySearch from '~/components/LibrarySearch'
+import StyledModal from '~/components/StyledModal'
 import { IconPlus, IconPencil, IconTrash, IconExternalLink } from '@tabler/icons-react'
 import { useState } from 'react'
 import { linkTileColor } from '../../constants/link_tile_colors'
@@ -148,6 +149,27 @@ export default function Home(props: {
     refreshServices()
   }
 
+
+  // "Search all books" bar (#1519). Shown unless the user hid it; waiting for the
+  // setting avoids flashing the bar for users who did. A failed read shows it.
+  const { data: librarySearchSetting, isLoading: librarySearchSettingLoading } =
+    useSystemSetting({ key: 'ui.librarySearchEnabled' })
+  const showLibrarySearch =
+    !librarySearchSettingLoading && String(librarySearchSetting?.value) !== 'false'
+  const [confirmHideSearch, setConfirmHideSearch] = useState(false)
+  const [hidingSearch, setHidingSearch] = useState(false)
+
+  const handleHideLibrarySearch = async () => {
+    setHidingSearch(true)
+    const result = await api.updateSetting('ui.librarySearchEnabled', false)
+    setHidingSearch(false)
+    setConfirmHideSearch(false)
+    if (!result?.success) {
+      setLinkError('Failed to hide the search bar.')
+      return
+    }
+    queryClient.invalidateQueries({ queryKey: ['system-setting', 'ui.librarySearchEnabled'] })
+  }
 
   const handleDismissRerunBanner = async () => {
     await api.updateSetting('benchmark.rerunBannerDismissed', true)
@@ -280,7 +302,9 @@ export default function Home(props: {
           </div>
         )
       }
-      {kiwixBaseUrl && <LibrarySearch kiwixBaseUrl={kiwixBaseUrl} />}
+      {kiwixBaseUrl && showLibrarySearch && (
+        <LibrarySearch kiwixBaseUrl={kiwixBaseUrl} onHide={() => setConfirmHideSearch(true)} />
+      )}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 p-4">
         {items.map((item) => {
           const isEasySetup = item.label === 'Easy Setup'
@@ -427,6 +451,22 @@ export default function Home(props: {
         }}
         showError={(msg) => setLinkError(msg)}
       />
+
+      <StyledModal
+        open={confirmHideSearch}
+        title="Hide the search bar?"
+        onClose={() => setConfirmHideSearch(false)}
+        onCancel={() => setConfirmHideSearch(false)}
+        onConfirm={handleHideLibrarySearch}
+        confirmText="Hide"
+        confirmLoading={hidingSearch}
+        cancelText="Cancel"
+      >
+        <p className="text-text-secondary">
+          Are you sure you want to hide the search bar? It can be turned back on at any time
+          in Settings &rarr; Content Manager.
+        </p>
+      </StyledModal>
     </AppLayout>
   )
 }
