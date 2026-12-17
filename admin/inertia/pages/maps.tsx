@@ -132,7 +132,7 @@ export default function Maps(props: {
         {/* Alert */}
         {alertMessage && (
           <div
-            className="absolute top-20 left-4 right-4 z-50"
+            className="absolute bottom-16 left-4 right-4 z-50 mx-auto max-w-3xl"
             onMouseEnter={() => setIsHoveringUI(true)}
             onMouseLeave={() => setIsHoveringUI(false)}
           >
