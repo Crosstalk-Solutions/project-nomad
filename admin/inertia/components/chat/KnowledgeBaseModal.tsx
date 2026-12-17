@@ -307,11 +307,22 @@ export default function KnowledgeBaseModal({
   const toggleActiveMutation = useMutation({
     mutationFn: ({ source, active }: { source: string; active: boolean }) =>
       api.setFileActive(source, active),
+    onMutate: async ({ source, active }) => {
+      await queryClient.cancelQueries({ queryKey: ['storedFiles'] })
+      const previous = queryClient.getQueryData<any[]>(['storedFiles'])
+      queryClient.setQueryData<any[]>(['storedFiles'], (old) =>
+        (old ?? []).map((f) => (f.source === source ? { ...f, active } : f))
+      )
+      return { previous }
+    },
     onSuccess: (data) => {
       addNotification({ type: 'success', message: data?.message || 'Active state updated.' })
+    },
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['storedFiles'] })
     },
-    onError: (error: any) => {
+    onError: (error: any, _vars, ctx) => {
+      if (ctx?.previous) queryClient.setQueryData(['storedFiles'], ctx.previous)
       addNotification({
         type: 'error',
         message: error?.message || 'Failed to update active state.',
@@ -322,14 +333,25 @@ export default function KnowledgeBaseModal({
   const toggleCollectionActiveMutation = useMutation({
     mutationFn: ({ collection, active }: { collection: string | null; active: boolean }) =>
       api.setKnowledgeCollectionActive(collection, active),
+    onMutate: async ({ collection, active }) => {
+      await queryClient.cancelQueries({ queryKey: ['storedFiles'] })
+      const previous = queryClient.getQueryData<any[]>(['storedFiles'])
+      queryClient.setQueryData<any[]>(['storedFiles'], (old) =>
+        (old ?? []).map((f) => ((f.collection ?? null) === collection ? { ...f, active } : f))
+      )
+      return { previous }
+    },
     onSuccess: (data) => {
       addNotification({
         type: 'success',
         message: data?.message || 'Collection active state updated.',
       })
+    },
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['storedFiles'] })
     },
-    onError: (error: any) => {
+    onError: (error: any, _vars, ctx) => {
+      if (ctx?.previous) queryClient.setQueryData(['storedFiles'], ctx.previous)
       addNotification({
         type: 'error',
         message: error?.message || 'Failed to update collection active state.',
