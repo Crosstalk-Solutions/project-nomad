@@ -60,6 +60,10 @@ export const KV_STORE_SCHEMA = {
   'ai.assistantCustomName':     'string',
   'gpu.type':                   'string',
   'ai.remoteOllamaUrl':         'string',
+  // nomad_ollama's startup `inference compute` log lines, as JSON
+  // ({"key":"<container id>:<StartedAt sec>","lines":"..."}). Kept because Docker
+  // rotates that log and the GPU probe reads them (#1637). Internal; safe to delete.
+  'ai.ollamaStartupCompute':    'string',
   // A remote Ollama is often shared with other programs: deleting or unloading models there needs this opt-in (#1699)
   'ai.manageRemoteModels':      'boolean',
   'ai.ollamaFlashAttention':    'boolean',
