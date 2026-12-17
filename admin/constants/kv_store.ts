@@ -6,6 +6,7 @@ export const SETTINGS_KEYS: KVStoreKey[] = [
     'ui.hasVisitedEasySetup',
     'ui.theme',
     'ui.serviceLogsUrl',
+    'ui.librarySearchEnabled',
     'system.earlyAccess',
     'system.internetStatusTestUrl',
     'ai.assistantCustomName',

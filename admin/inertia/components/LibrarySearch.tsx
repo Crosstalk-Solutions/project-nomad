@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { IconSearch } from '@tabler/icons-react'
+import { IconSearch, IconX } from '@tabler/icons-react'
 import Input from '~/components/inputs/Input'
 import StyledButton from '~/components/StyledButton'
 import api from '~/lib/api'
@@ -28,7 +28,14 @@ function languageLabel(code: string): string {
  * `kiwixBaseUrl` is the Information Library's link (custom URL honoured), so searches go
  * to the same place as the dashboard tile.
  */
-export default function LibrarySearch({ kiwixBaseUrl }: { kiwixBaseUrl: string }) {
+export default function LibrarySearch({
+  kiwixBaseUrl,
+  onHide,
+}: {
+  kiwixBaseUrl: string
+  /** Shows an X that asks the parent to hide the bar (the parent confirms and persists it). */
+  onHide?: () => void
+}) {
   const [pattern, setPattern] = useState('')
   const [selectedLanguage, setSelectedLanguage] = useState<string | null>(null)
 
@@ -61,13 +68,24 @@ export default function LibrarySearch({ kiwixBaseUrl }: { kiwixBaseUrl: string }
 
   return (
     <form
-      className="px-4 pt-4"
+      className="relative px-4 pt-4"
       role="search"
       onSubmit={(e) => {
         e.preventDefault()
         search()
       }}
     >
+      {onHide && (
+        <button
+          type="button"
+          onClick={onHide}
+          title="Hide the search bar"
+          aria-label="Hide the search bar"
+          className="absolute top-3 right-4 rounded p-1 text-text-muted hover:bg-surface-secondary hover:text-text-primary"
+        >
+          <IconX size={18} />
+        </button>
+      )}
       <div className="flex flex-wrap items-end gap-3">
         <Input
           name="library-search"
