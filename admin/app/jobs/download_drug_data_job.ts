@@ -17,8 +17,8 @@ export const STORAGE_BASE = join(process.cwd(), 'storage', 'drug-data')
 const MANIFEST_URL = 'https://api.fda.gov/download.json'
 
 /**
- * download.open.fda.gov answers 429 to NOMAD's User-Agent from any IP: the limit is
- * shared by every NOMAD install, not counted per box (#1779). So no pacing on one
+ * download.open.fda.gov rate-limits NOMAD's download traffic as a whole, not just
+ * per box (#1779), so a box can see 429s it did nothing to cause. No pacing on one
  * box can guarantee a clean run; what it can do is wait the limit out politely
  * instead of failing, and not add load while it waits.
  *

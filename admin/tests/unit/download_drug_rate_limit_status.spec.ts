@@ -1,8 +1,8 @@
 /**
  * How the FDA drug-data card reports an openFDA rate limit (#1779).
  *
- * openFDA answers 429 to NOMAD's User-Agent from any IP, so every install shares
- * one limit. While a part waits on a retry the card should say openFDA is busy,
+ * openFDA rate-limits NOMAD's download traffic as a whole, so a box can hit 429s
+ * it did nothing to cause. While a part waits on a retry the card should say openFDA is busy,
  * and a part that ran out of retries should fail with a sentence, not an HTTP
  * status code. Driven through a fake queue, so no Redis is needed. Run with
  * `node ace test unit`.

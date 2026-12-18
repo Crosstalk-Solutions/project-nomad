@@ -134,7 +134,7 @@ export class DownloadService {
             const recorded: Array<{ bytes?: number }> = job.data.recordedParts ?? []
             parsed.downloadedBytes ??= recorded.reduce((sum, p) => sum + (p.bytes || 0), 0)
           }
-          // openFDA rate-limits every NOMAD install as one client (#1779). Say so,
+          // openFDA rate-limits NOMAD's download traffic as a whole (#1779). Say so,
           // instead of a bare "Waiting..." or an HTTP status code.
           const rateLimited = /status code 429/.test(job.failedReason ?? '')
           return {
