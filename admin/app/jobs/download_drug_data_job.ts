@@ -17,22 +17,20 @@ export const STORAGE_BASE = join(process.cwd(), 'storage', 'drug-data')
 const MANIFEST_URL = 'https://api.fda.gov/download.json'
 
 /**
- * download.open.fda.gov allows 100 requests per 10 minutes per IP, and only 10
- * per 10 minutes for IPs it classes as cloud or hosting providers; every request
- * counts, retries included, and a 429 means wait at least 10 minutes
- * (open.fda.gov/apis/downloads). Each part costs a HEAD and a GET. The old
- * policy fetched the parts back to back and retried 5 and 10 seconds later, so
- * it tripped the limit and kept re-tripping it (#1779).
+ * download.open.fda.gov answers 429 to NOMAD's User-Agent from any IP: the limit is
+ * shared by every NOMAD install, not counted per box (#1779). So no pacing on one
+ * box can guarantee a clean run; what it can do is wait the limit out politely
+ * instead of failing, and not add load while it waits.
  *
- * - Retries wait 11 minutes, never inside the 10-minute window. Six attempts
- *   cover about 55 minutes.
- * - The next part waits 2 minutes after a part that was downloaded (2 requests)
- *   and 1 minute after one already on disk (just the HEAD), which stays under 10
- *   requests per 10 minutes even in the stricter tier. A fresh download of all
- *   14 parts takes about half an hour.
+ * - Retries wait 11 minutes (openFDA documents "wait at least 10 minutes" after a
+ *   429). Twelve attempts give each part about two hours to get through.
+ * - The next part waits 2 minutes after a downloaded part (a HEAD and a GET) and
+ *   1 minute after one already on disk (just the HEAD), so one box never bursts.
+ * - The downloads card says openFDA is busy while a part waits on a 429 retry
+ *   (download_service.ts), rather than a bare "Waiting...".
  */
 const DOWNLOAD_RETRY = {
-  attempts: 6,
+  attempts: 12,
   backoff: { type: 'fixed' as const, delay: 11 * 60_000 },
 }
 const PART_PACING_MS = 2 * 60_000

@@ -134,6 +134,9 @@ export class DownloadService {
             const recorded: Array<{ bytes?: number }> = job.data.recordedParts ?? []
             parsed.downloadedBytes ??= recorded.reduce((sum, p) => sum + (p.bytes || 0), 0)
           }
+          // openFDA rate-limits every NOMAD install as one client (#1779). Say so,
+          // instead of a bare "Waiting..." or an HTTP status code.
+          const rateLimited = /status code 429/.test(job.failedReason ?? '')
           return {
             jobId: DownloadDrugDataJob.jobId,
             url: 'https://api.fda.gov/download.json',
@@ -145,7 +148,13 @@ export class DownloadService {
             totalBytes: parsed.totalBytes,
             lastProgressTime: parsed.lastProgressTime,
             status: state,
-            failedReason: job.failedReason || undefined,
+            failedReason: rateLimited
+              ? 'openFDA is limiting downloads right now. Please try again in an hour or two.'
+              : job.failedReason || undefined,
+            statusMessage:
+              rateLimited && state === 'delayed'
+                ? 'openFDA is busy. NOMAD will keep retrying automatically.'
+                : undefined,
           }
         })
       : []

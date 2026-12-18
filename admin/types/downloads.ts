@@ -78,6 +78,8 @@ export type DownloadJobWithProgress = {
   lastProgressTime?: number
   status?: 'active' | 'waiting' | 'delayed' | 'failed'
   failedReason?: string
+  /** Plain-language reason a queued download is waiting, shown instead of "Waiting...". */
+  statusMessage?: string
 }
 
 // Wikipedia selector types
