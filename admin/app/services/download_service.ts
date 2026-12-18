@@ -127,7 +127,7 @@ export class DownloadService {
     const drugDownloads = drugInFlight
       ? [drugInFlight].map(({ job, state }) => {
           const parsed = this.parseProgress(job.progress)
-          // A continuation waiting out its pacing delay (#1779) has no progress of its
+          // A continuation waiting out its pacing delay or a retry (#1779) has no progress of its
           // own yet: show the parts already downloaded rather than dropping to 0%.
           if (!parsed.percent && job.data.partIndex && job.data.totalParts) {
             parsed.percent = Math.floor((job.data.partIndex / job.data.totalParts) * 100)

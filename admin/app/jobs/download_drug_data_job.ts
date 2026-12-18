@@ -17,17 +17,26 @@ export const STORAGE_BASE = join(process.cwd(), 'storage', 'drug-data')
 const MANIFEST_URL = 'https://api.fda.gov/download.json'
 
 /**
- * openFDA's CDN (download.open.fda.gov) answers 429 Too Many Requests when the
- * ~140 MB parts are fetched back to back, and three retries 5 and 10 seconds
- * apart all land inside its rate-limit window, so the download failed (#1779).
- * Retries now wait 1, 2, 4, 8, then 16 minutes, and the next part waits
- * PART_PACING_MS after a part that was actually transferred.
+ * download.open.fda.gov allows 100 requests per 10 minutes per IP, and only 10
+ * per 10 minutes for IPs it classes as cloud or hosting providers; every request
+ * counts, retries included, and a 429 means wait at least 10 minutes
+ * (open.fda.gov/apis/downloads). Each part costs a HEAD and a GET. The old
+ * policy fetched the parts back to back and retried 5 and 10 seconds later, so
+ * it tripped the limit and kept re-tripping it (#1779).
+ *
+ * - Retries wait 11 minutes, never inside the 10-minute window. Six attempts
+ *   cover about 55 minutes.
+ * - The next part waits 2 minutes after a part that was downloaded (2 requests)
+ *   and 1 minute after one already on disk (just the HEAD), which stays under 10
+ *   requests per 10 minutes even in the stricter tier. A fresh download of all
+ *   14 parts takes about half an hour.
  */
 const DOWNLOAD_RETRY = {
   attempts: 6,
-  backoff: { type: 'exponential' as const, delay: 60_000 },
+  backoff: { type: 'fixed' as const, delay: 11 * 60_000 },
 }
-const PART_PACING_MS = 45_000
+const PART_PACING_MS = 2 * 60_000
+const SKIPPED_PART_PACING_MS = 60_000
 
 /**
  * Phase A — Download (network-only failure domain).
@@ -255,8 +264,8 @@ export class DownloadDrugDataJob {
 
       await queue.add(DownloadDrugDataJob.key, continuationParams, {
         ...DOWNLOAD_RETRY,
-        // A Retry finds most parts already on disk; only pace after a real transfer.
-        delay: alreadyOnDisk ? 0 : PART_PACING_MS,
+        // Stay under openFDA's per-IP request limit (see PART_PACING_MS).
+        delay: alreadyOnDisk ? SKIPPED_PART_PACING_MS : PART_PACING_MS,
         removeOnComplete: { count: 5 },
         removeOnFail: { count: 5 },
       })
