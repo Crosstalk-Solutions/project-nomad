@@ -6,7 +6,7 @@ export function isCommandCenterServiceAvailable(
   remoteOllamaConfigured: boolean
 ): boolean {
   return (
-    service.status === 'running' ||
+    !['exited', 'created', 'dead', 'paused'].includes(service.status ?? '') ||
     Boolean(service.is_link_tile) ||
     (service.service_name === SERVICE_NAMES.OLLAMA && remoteOllamaConfigured)
   )

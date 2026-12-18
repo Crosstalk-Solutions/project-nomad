@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { isCommandCenterServiceAvailable } from '../../app/utils/command_center_services.js'
 import { SERVICE_NAMES } from '../../constants/service_names.js'
 
-test('marks managed apps available only while running', () => {
+test('distinguishes running and exited managed apps', () => {
   for (const service_name of [SERVICE_NAMES.STIRLING_PDF, 'nomad_custom_example']) {
     const app = { service_name, is_link_tile: false, status: 'running' }
     assert.equal(isCommandCenterServiceAvailable(app, false), true)
@@ -11,17 +11,13 @@ test('marks managed apps available only while running', () => {
   }
 })
 
-test('marks local apps unavailable without a running container even when a remote AI backend is configured', () => {
-  const nonRunningStates = ['created', 'exited', 'dead', 'paused', 'restarting', 'removing', 'unknown', undefined]
-  for (const status of nonRunningStates) {
-    assert.equal(
-      isCommandCenterServiceAvailable(
-        { service_name: SERVICE_NAMES.STIRLING_PDF, is_link_tile: false, status },
-        true
-      ),
-      false,
-      status
-    )
+test('marks local apps unavailable only for explicit stopped states', () => {
+  const app = { service_name: SERVICE_NAMES.STIRLING_PDF, is_link_tile: false }
+  for (const status of ['exited', 'created', 'dead', 'paused']) {
+    assert.equal(isCommandCenterServiceAvailable({ ...app, status }, true), false, status)
+  }
+  for (const status of ['unknown', undefined, 'restarting', 'removing']) {
+    assert.equal(isCommandCenterServiceAvailable({ ...app, status }, true), true, status)
   }
 })
 
