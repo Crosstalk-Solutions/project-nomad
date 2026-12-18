@@ -1,7 +1,7 @@
 import { SystemService } from '#services/system_service'
 import { DrugReferenceService } from '#services/drug_reference_service'
 import KVStore from '#models/kv_store'
-import { isCommandCenterServiceVisible } from '../utils/command_center_services.js'
+import { isCommandCenterServiceAvailable } from '../utils/command_center_services.js'
 import logger from '@adonisjs/core/services/logger'
 import { inject } from '@adonisjs/core'
 import type { HttpContext } from '@adonisjs/core/http'
@@ -24,9 +24,10 @@ export default class HomeController {
         ])
         return inertia.render('home', {
             system: {
-                services: services.filter((service) =>
-                    isCommandCenterServiceVisible(service, Boolean(remoteOllamaUrl))
-                )
+                services: services.map((service) => ({
+                    ...service,
+                    isStopped: !isCommandCenterServiceAvailable(service, Boolean(remoteOllamaUrl)),
+                }))
             },
             // Gate the Drug Reference / "When to use what" tiles behind the FDA
             // dataset install state. Installed when the curated-tier ingest has

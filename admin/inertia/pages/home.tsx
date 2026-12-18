@@ -106,6 +106,7 @@ interface DashboardItem {
   description: string
   icon: React.ReactNode
   installed: boolean
+  isStopped?: boolean
   displayOrder: number
   poweredBy: string | null
   /** Set only for user-added link tiles, which render differently and can be edited. */
@@ -114,7 +115,7 @@ interface DashboardItem {
 
 export default function Home(props: {
   system: {
-    services: ServiceSlim[]
+    services: (ServiceSlim & { isStopped: boolean })[]
   }
   // Server-computed: true when the offline FDA drug dataset is installed or
   // installing (curated Medicine tier). Gates the two medical-reference tiles
@@ -171,14 +172,14 @@ export default function Home(props: {
       items.push({
         // Inject custom AI Assistant name if this is the chat service
         label: service.service_name === SERVICE_NAMES.OLLAMA && aiAssistantName ? aiAssistantName : (service.friendly_name || service.service_name),
-        to:
-          service.ui_location || service.custom_url
-            ? getServiceLink(service.ui_location || '', service.custom_url)
-            : '#',
-        target: '_blank',
-        description:
-          service.description ||
-          `Access the ${service.friendly_name || service.service_name} application`,
+        isStopped: service.isStopped,
+        to: service.isStopped
+          ? '/supply-depot'
+          : getServiceLink(service.ui_location || '', service.custom_url),
+        target: service.isStopped ? '' : '_blank',
+        description: service.isStopped
+          ? 'Stopped. Start it in the Supply Depot.'
+          : service.description || `Access the ${service.friendly_name || service.service_name} application`,
         icon: service.icon ? (
           <DynamicIcon icon={service.icon as DynamicIconName} className="!size-12" />
         ) : (
@@ -282,11 +283,13 @@ export default function Home(props: {
           // controls are not there.
           const tileContent = (
             <div
-              className={
+              className={`relative rounded border-2 transition-colors shadow-sm h-48 flex flex-col items-center justify-center cursor-pointer text-center px-4 ${
                 isLinkTile
-                  ? `relative rounded border-2 border-dashed ${tileColor.border} ${tileColor.bg} text-text-primary hover:bg-surface-secondary transition-colors shadow-sm h-48 flex flex-col items-center justify-center cursor-pointer text-center px-4`
-                  : 'relative rounded border-desert-green border-2 bg-desert-green hover:bg-transparent hover:text-text-primary text-white transition-colors shadow-sm h-48 flex flex-col items-center justify-center cursor-pointer text-center px-4'
-              }
+                  ? `border-dashed ${tileColor.border} ${tileColor.bg} text-text-primary hover:bg-surface-secondary`
+                  : item.isStopped
+                    ? 'border-border-default bg-surface-secondary text-text-secondary hover:text-text-primary'
+                    : 'border-desert-green bg-desert-green hover:bg-transparent hover:text-text-primary text-white'
+              }`}
             >
               {isLinkTile && (
                 <span
