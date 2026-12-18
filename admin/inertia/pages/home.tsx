@@ -283,13 +283,13 @@ export default function Home(props: {
           // controls are not there.
           const tileContent = (
             <div
-              className={`relative rounded border-2 transition-colors shadow-sm h-48 flex flex-col items-center justify-center cursor-pointer text-center px-4 ${
+              className={
                 isLinkTile
-                  ? `border-dashed ${tileColor.border} ${tileColor.bg} text-text-primary hover:bg-surface-secondary`
+                  ? `relative rounded border-2 border-dashed ${tileColor.border} ${tileColor.bg} text-text-primary hover:bg-surface-secondary transition-colors shadow-sm h-48 flex flex-col items-center justify-center cursor-pointer text-center px-4`
                   : item.isStopped
-                    ? 'border-border-default bg-surface-secondary text-text-secondary hover:text-text-primary'
-                    : 'border-desert-green bg-desert-green hover:bg-transparent hover:text-text-primary text-white'
-              }`}
+                    ? 'relative rounded border-2 border-border-default bg-surface-secondary text-text-secondary hover:text-text-primary transition-colors shadow-sm h-48 flex flex-col items-center justify-center cursor-pointer text-center px-4'
+                    : 'relative rounded border-desert-green border-2 bg-desert-green hover:bg-transparent hover:text-text-primary text-white transition-colors shadow-sm h-48 flex flex-col items-center justify-center cursor-pointer text-center px-4'
+              }
             >
               {isLinkTile && (
                 <span
