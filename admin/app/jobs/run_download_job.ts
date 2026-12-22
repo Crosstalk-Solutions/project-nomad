@@ -262,7 +262,7 @@ export class RunDownloadJob {
                     const outcome = await ragService.reconcileReplacedContentFile({
                       oldFilePath: oldFilePath!,
                       newFilePath: filepath,
-                      fileName: url.split('/').pop() || '',
+                      fileName: basename(filepath),
                     })
                     console.log(
                       `[RunDownloadJob] KB reconciliation for replaced ${filepath}: ${outcome}`
@@ -305,7 +305,7 @@ export class RunDownloadJob {
                     // second dispatch would start a duplicate chain. If it never got indexed, Sync recovers it.
                     try {
                       await EmbedFileJob.dispatch({
-                        fileName: url.split('/').pop() || '',
+                        fileName: basename(filepath),
                         filePath: filepath,
                       })
                     } catch (error) {

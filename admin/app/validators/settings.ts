@@ -22,6 +22,9 @@ const HHMM_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
  */
 export function validateSettingValue(key: KVStoreKey, value: unknown): string | null {
     switch (key) {
+        case 'ai.remoteOllamaUrl':
+            // Readable here (the chat UI uses it), but only configure-remote validates the URL.
+            return 'Remote Ollama URL cannot be set here. Use POST /api/ollama/configure-remote.'
         case 'autoUpdate.windowStart':
         case 'autoUpdate.windowEnd':
         case 'contentAutoUpdate.windowStart':

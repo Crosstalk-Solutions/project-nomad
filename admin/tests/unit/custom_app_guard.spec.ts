@@ -1,4 +1,7 @@
 import * as assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 
 import {
@@ -28,6 +31,15 @@ test('evaluateBindMounts hard-blocks core system directories', () => {
     '/root/.ssh',
     '/var/spool/cron',
     '/var/lib/docker/volumes',
+    '/var/lib/containerd',
+    '/usr/lib/systemd/system',
+    '/bin',
+    '/lib64',
+    '/snap',
+    // Parents that contain a blocked directory
+    '/var',
+    '/var/lib',
+    '/var/spool',
   ]) {
     const { blocked } = evaluateBindMounts([{ host_path: dir, container_path: '/data' }])
     assert.equal(blocked.length, 1, `${dir} should be blocked`)
@@ -71,6 +83,31 @@ test('evaluateBindMounts allows paths under the storage root without warning', (
   ])
   assert.equal(blocked.length, 0)
   assert.equal(warnings.length, 0)
+})
+
+test('evaluateBindMounts blocks storage paths that escape through a symlink', () => {
+  const view = mkdtempSync(join(tmpdir(), 'nomad-guard-'))
+  try {
+    mkdirSync(join(view, 'app-a'))
+    symlinkSync('/', join(view, 'app-a', 'root'))
+    symlinkSync('/only-on-the-host', join(view, 'app-a', 'dangling'))
+    symlinkSync(join(view, 'app-a'), join(view, 'inside'))
+
+    const isBlocked = (path: string) =>
+      evaluateBindMounts(
+        [{ host_path: `/opt/project-nomad/storage/${path}`, container_path: '/data' }],
+        [],
+        view
+      ).blocked.length === 1
+    for (const path of ['app-a/root', 'app-a/root/etc', 'app-a/dangling', 'app-a/dangling/sub']) {
+      assert.ok(isBlocked(path), `${path} should be blocked`)
+    }
+    for (const path of ['', 'app-a', 'app-a/new/folder', 'inside/new']) {
+      assert.ok(!isBlocked(path), `${path} should not be blocked`)
+    }
+  } finally {
+    rmSync(view, { recursive: true, force: true })
+  }
 })
 
 test('evaluateBindMounts warns (but allows) paths outside the storage root', () => {

@@ -1,4 +1,5 @@
-import { dirname, normalize } from 'node:path'
+import { lstatSync, realpathSync } from 'node:fs'
+import { dirname, join, normalize, relative } from 'node:path'
 import type { ContainerInfo } from 'dockerode'
 import env from '#start/env'
 
@@ -27,10 +28,22 @@ const SYSTEM_BLOCK_PREFIXES = [
   '/dev',
   '/run',
   '/var/run',
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/lib',
+  '/lib32',
+  '/lib64',
+  '/libx32',
+  '/snap',
   '/root',
   '/var/spool/cron',
   '/var/lib/docker',
+  '/var/lib/containerd',
 ]
+
+/** Where the admin container sees the storage root (the `/app/storage` bind in compose). */
+const ADMIN_STORAGE_VIEW = '/app/storage'
 
 /** Where the MySQL and Redis containers keep their data, inside the container. */
 const DATABASE_MOUNT_DESTINATIONS = ['/var/lib/mysql', '/data']
@@ -51,6 +64,34 @@ function normalizeHostPath(p: string): string {
 /** True when `child` equals `ancestor` or sits beneath it. */
 function isWithin(child: string, ancestor: string): boolean {
   return child === ancestor || child.startsWith(ancestor + '/')
+}
+
+/**
+ * True when a host path under the storage root stays inside it once symlinks are resolved. Another
+ * container can write into storage, so `storage/app-a/x -> /` must not let a second app mount `/`.
+ * Checked through the admin's own view of storage. A path that does not exist yet is judged by its
+ * nearest existing ancestor, since Docker creates the rest as plain directories.
+ */
+function staysInsideStorage(host: string, storageRoot: string, storageView: string): boolean {
+  let viewRoot: string
+  try {
+    viewRoot = realpathSync(storageView)
+  } catch {
+    return true // not running inside the admin container: nothing to resolve
+  }
+  let local = join(viewRoot, relative(storageRoot, host))
+  while (local !== viewRoot) {
+    // Anything present that does not resolve (e.g. a link to a host-only path) counts as escaping.
+    if (lstatSync(local, { throwIfNoEntry: false })) {
+      try {
+        return isWithin(realpathSync(local), viewRoot)
+      } catch {
+        return false
+      }
+    }
+    local = dirname(local)
+  }
+  return true
 }
 
 /**
@@ -78,14 +119,16 @@ export function getProtectedHostPaths(
 }
 
 /**
- * Evaluate user-supplied bind mounts. Hard-blocks the Docker socket, core system directories,
- * any mount at or above project-nomad's own install tree (which would expose its code/data), and
- * any mount overlapping `protectedPaths` (see getProtectedHostPaths).
+ * Evaluate user-supplied bind mounts. Hard-blocks the Docker socket, core system directories and
+ * their parents, storage paths that escape through a symlink, any mount at or above project-nomad's
+ * own install tree (which would expose its code/data), and any mount overlapping `protectedPaths`
+ * (see getProtectedHostPaths).
  * Warns on any host path outside the managed storage root.
  */
 export function evaluateBindMounts(
   volumes: { host_path: string; container_path: string }[],
-  protectedPaths: string[] = []
+  protectedPaths: string[] = [],
+  storageView: string = ADMIN_STORAGE_VIEW
 ): GuardEvaluation {
   const blocked: string[] = []
   const warnings: string[] = []
@@ -124,8 +167,13 @@ export function evaluateBindMounts(
       continue
     }
 
-    // Core system directories.
-    if (host === '/' || SYSTEM_BLOCK_PREFIXES.some((p) => isWithin(host, p))) {
+    // Core system directories, and parents that would expose them (`/var` contains `/var/lib/docker`).
+    // Storage is exempt: Docker Desktop puts it under /run/desktop/mnt/host.
+    const inStorage = isWithin(host, storageRoot)
+    if (
+      host === '/' ||
+      (!inStorage && SYSTEM_BLOCK_PREFIXES.some((p) => isWithin(host, p) || isWithin(p, host)))
+    ) {
       blocked.push(`Mounting system directory "${hostPath}" is not allowed.`)
       continue
     }
@@ -142,8 +190,15 @@ export function evaluateBindMounts(
       continue
     }
 
+    if (inStorage && !staysInsideStorage(host, storageRoot, storageView)) {
+      blocked.push(
+        `Volume "${hostPath}" leads outside the storage folder through a symbolic link and is not allowed.`
+      )
+      continue
+    }
+
     // Anything outside the managed storage root is allowed but flagged.
-    if (!isWithin(host, storageRoot)) {
+    if (!inStorage) {
       warnings.push(
         `Volume "${hostPath}" is outside the managed storage root (${storageRoot}). Make sure you trust this image with access to that path.`
       )
