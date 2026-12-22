@@ -23,7 +23,6 @@ import re
 import sys
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -230,22 +229,9 @@ class Handler(BaseHTTPRequestHandler):
         return value if value in LANGS else ""
 
     def do_GET(self, body_only: bool = False):
-        # Setting the language via a URL makes a given language linkable and
-        # bookmarkable rather than only reachable by clicking the control.
-        if self.path.startswith("/nomad-lang"):
-            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            code = query.get("set", [""])[0]
-            code = code if code in LANGS else ""
-            target = query.get("to", ["/viewer"])[0]
-            # Only same-origin paths. Without this the proxy is an open
-            # redirector that any page could bounce a user through.
-            if not target.startswith("/") or target.startswith("//"):
-                target = "/viewer"
-            self.send_response(302)
-            self.send_header("Set-Cookie", f"{COOKIE}={code}; Path=/; Max-Age=31536000; SameSite=Lax")
-            self.send_header("Location", target)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+        # Without the slash, "@host" would extend the upstream's host instead of its path.
+        if not self.path.startswith("/"):
+            self.send_error(400)
             return
 
         request = urllib.request.Request(UPSTREAM + self.path, method="GET")

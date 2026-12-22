@@ -35,11 +35,13 @@ Reimplementing or wrapping the Kiwix reading view is explicitly out of scope.
 | `test_blocks.py` | Tests for the block planner. No Bergamot, no network |
 | `test_fetch_models.py` | Tests for which model files get downloaded. No network |
 | `test_engine_check.py` | Tests for the startup CPU check and the offline import. No Bergamot, no network |
+| `test_proxy.py` | Tests for which request targets reach Kiwix. No Bergamot, loopback only |
 | `entrypoint.sh` | Fetch models, then serve. Fetch failure is non-fatal |
 
 Run the tests with `python3 install/nomad-translate/test_blocks.py`,
-`python3 install/nomad-translate/test_fetch_models.py` and
-`python3 install/nomad-translate/test_engine_check.py`.
+`python3 install/nomad-translate/test_fetch_models.py`,
+`python3 install/nomad-translate/test_engine_check.py` and
+`python3 install/nomad-translate/test_proxy.py`.
 
 ## Configuration
 
