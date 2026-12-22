@@ -26,6 +26,7 @@
 - **Downloads**: report a retrying model download as queued, not failed (#1368). Thanks @mmoyles87 for the contribution!
 - **Downloads**: reconcile the knowledge base when a retry finds the new ZIM already on disk, so the old chunks are removed and the new version is indexed (#1734). Thanks @NX211 and @jakeaturner for the contribution!
 - **Downloads**: clear a stale cancel key before re-dispatching a model download (#1740). Thanks @jakeaturner for the contribution!
+**Downloads**: name downloaded files from the URL path only, keep them inside the content folder, and refuse redirects or hostnames that lead to loopback, link-local or cloud metadata addresses. Mirrors on your LAN still work (GHSA-2p5f-ghhf-fjf7). Thanks @360AlphaLab and @FuryNocturn for the report and @jakeaturner for the fix!
 - **Drug Reference**: resolve drug-data storage from the working directory, so the download works outside the admin container (#1500). Thanks @sjortiz for the contribution!
 - **Drug Reference**: name and classify the two thirds of labels that have no openfda block, stop fallback names running into the ingredient list, and sort the "Other" group last (#1686, #1775). Thanks @raphpunk and @jakeaturner for the contribution!
 - **Information Library**: don't reopen unchanged ZIMs after a download (#1436). Thanks @Partha-dev01 for the contribution!
@@ -41,6 +42,11 @@
 - **RAG**: store each ZIM chunk text once per file, so duplicate boilerplate stops degrading recall (#1441). Thanks @rcronk for the contribution!
 - **RAG**: fail a ZIM batch that embeds nothing so it retries, and stop pulling models onto AI servers NOMAD doesn't own (#1771). Thanks @jakeaturner and @raphpunk for the contribution!
 - **Translate**: load the engine offline when bergamot's model index download fails, and skip those index requests entirely (#1674, #1773). Thanks @Yi-111-a and @jakeaturner for the contribution!
+- **Security**: block more system directories in custom app mounts, including `/usr`, `/lib`, `/snap` and parents such as `/var`, and refuse storage paths that lead outside storage through a symlink. Existing apps keep running, but one that mounts a blocked path needs a new path before you can save edits to it (#1803). Thanks @FuryNocturn and @jakeaturner for the report and fix!
+**Security**: refuse changes to the Command Center that come from other websites or from apps on other ports. Scripts and tools such as curl still work. If you use a reverse proxy over plain HTTP, make sure it preserves the `Host` header or sends `X-Forwarded-Host`, or saving changes will fail with a 403 (GHSA-5q9p-96xw-pcv8). Thanks @FuryNocturn and @nobugpal for the report and @jakeaturner the fix!
+- **Security**: fix an open redirect and response header injection in the translation proxy, and reject malformed request targets (GHSA-j27m-xvcq-f2vj). If you have Translated Library installed, update it to 0.2.0 from the Supply Depot to get the fix. Thanks @fazralbs for reporting and @jakeaturner for the fix!
+**Security**: reject NAT64, 6to4 and Teredo IPv6 addresses in download and remote AI server URLs, since they can hide a blocked address, and stop following redirects when checking a remote AI server. If your server redirects (such as HTTP to HTTPS), enter its final URL (GHSA-m56v-j79f-89jx). Thanks @tonghuaroota and @FuryNocturn for the report and @jakeaturner for the fix!
+- **Settings**: stop exposing the Homebox API key pepper through the settings API, and only accept a remote AI server URL through the endpoint that validates it. Thanks @FuryNocturn and @jakeaturner for the contribution!
 
 ### Improvements
 - **AI**: resolve the AI backend and whether NOMAD owns it in one place (#1771). Thanks @jakeaturner for the contribution!
