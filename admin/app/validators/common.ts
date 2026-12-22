@@ -186,11 +186,14 @@ export const selectWikipediaValidator = vine.compile(
   })
 )
 
+// resource_id and latest_version become the local filename, so no path separators.
+const FILENAME_PART = /^[A-Za-z0-9._-]+$/
+
 const resourceUpdateInfoBase = vine.object({
-  resource_id: vine.string().trim().minLength(1),
+  resource_id: vine.string().trim().minLength(1).regex(FILENAME_PART),
   resource_type: vine.enum(['zim', 'map'] as const),
   installed_version: vine.string().trim(),
-  latest_version: vine.string().trim().minLength(1),
+  latest_version: vine.string().trim().minLength(1).regex(FILENAME_PART),
   download_url: vine.string().url({ require_tld: false }).trim(),
   size_bytes: vine.number().positive().optional(),
 })

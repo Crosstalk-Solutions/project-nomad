@@ -4,7 +4,7 @@ import { DateTime } from 'luxon'
 import InstalledResource from '#models/installed_resource'
 import { RunDownloadJob } from '../jobs/run_download_job.js'
 import { ZIM_STORAGE_PATH } from '../utils/fs.js'
-import { join } from 'path'
+import { dirname, join } from 'path'
 import type {
   ResourceUpdateInfo,
   ContentUpdateCheckResult,
@@ -121,6 +121,11 @@ export class CollectionUpdateService {
 
     const filename = this.buildFilename(update)
     const filepath = this.buildFilepath(update, filename)
+
+    // Prevent path traversal. Returned, not thrown, so one bad row can't abort an auto-update run.
+    if (dirname(filepath) !== dirname(this.buildFilepath(update, 'x'))) {
+      return { success: false, error: 'Invalid filename' }
+    }
 
     const result = await RunDownloadJob.dispatch({
       url: update.download_url,
