@@ -1,7 +1,11 @@
 import * as assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { evaluateBindMounts, evaluateImageReference } from '../../app/services/custom_app_guard.js'
+import {
+  evaluateBindMounts,
+  evaluateImageReference,
+  getProtectedHostPaths,
+} from '../../app/services/custom_app_guard.js'
 
 // ── Bind mounts ──────────────────────────────────────────────────────────────
 // These assume the default storage root (/opt/project-nomad/storage), i.e. NOMAD_STORAGE_PATH unset.
@@ -14,7 +18,17 @@ test('evaluateBindMounts hard-blocks the Docker socket', () => {
 })
 
 test('evaluateBindMounts hard-blocks core system directories', () => {
-  for (const dir of ['/etc', '/proc/foo', '/sys', '/boot', '/dev/sda']) {
+  for (const dir of [
+    '/etc',
+    '/proc/foo',
+    '/sys',
+    '/boot',
+    '/dev/sda',
+    '/root',
+    '/root/.ssh',
+    '/var/spool/cron',
+    '/var/lib/docker/volumes',
+  ]) {
     const { blocked } = evaluateBindMounts([{ host_path: dir, container_path: '/data' }])
     assert.equal(blocked.length, 1, `${dir} should be blocked`)
   }
@@ -24,6 +38,30 @@ test('evaluateBindMounts hard-blocks mounting at or above the install tree', () 
   for (const dir of ['/', '/opt', '/opt/project-nomad']) {
     const { blocked } = evaluateBindMounts([{ host_path: dir, container_path: '/data' }])
     assert.equal(blocked.length, 1, `${dir} should be blocked`)
+  }
+})
+
+test('evaluateBindMounts hard-blocks compose files and databases wherever they live', () => {
+  const labels = {
+    'com.docker.compose.project': 'nomad',
+    'com.docker.compose.project.config_files': '/home/me/compose.yml',
+  }
+  const bind = (Source: string, Destination: string) => ({ Type: 'bind', Source, Destination })
+  const admin = { Labels: labels, Mounts: [bind('/mnt/big/storage', '/app/storage')] } as any
+  const mysql = { Labels: labels, Mounts: [bind('/mnt/db/mysql', '/var/lib/mysql')] } as any
+  const unrelated = { Labels: {}, Mounts: [bind('/srv/other', '/data')] } as any
+
+  const paths = getProtectedHostPaths(admin, [admin, mysql, unrelated])
+  assert.deepEqual(paths, ['/home/me/compose.yml', '/mnt/db/mysql'])
+  assert.deepEqual(getProtectedHostPaths({ Labels: {} } as any, [unrelated]), [])
+
+  const isBlocked = (dir: string) =>
+    evaluateBindMounts([{ host_path: dir, container_path: '/x' }], paths).blocked.length === 1
+  for (const dir of ['/home/me', '/home/me/compose.yml', '/mnt/db', '/mnt/db/mysql/nomad']) {
+    assert.ok(isBlocked(dir), `${dir} should be blocked`)
+  }
+  for (const dir of ['/home/me/media', '/mnt/db/other', '/srv/other']) {
+    assert.ok(!isBlocked(dir), `${dir} should not be blocked`)
   }
 })
 
