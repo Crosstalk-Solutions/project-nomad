@@ -1,5 +1,6 @@
 import Service from '#models/service'
 import Docker from 'dockerode'
+import { getProtectedHostPaths } from '#services/custom_app_guard'
 import logger from '@adonisjs/core/services/logger'
 import { inject } from '@adonisjs/core'
 import transmit from '@adonisjs/transmit/services/main'
@@ -570,21 +571,34 @@ export class DockerService {
     return this._resolveHostStorageRoot()
   }
 
+  /** Host paths of NOMAD's compose files and databases, which custom apps must not mount. */
+  async getProtectedHostPaths(): Promise<string[]> {
+    try {
+      const containers = await this.docker.listContainers({ all: true })
+      return getProtectedHostPaths(this._findAdminContainer(containers), containers)
+    } catch (err: any) {
+      logger.warn(`[DockerService] Could not resolve protected host paths: ${err.message}`)
+      return []
+    }
+  }
+
+  private _findAdminContainer(containers: Docker.ContainerInfo[]) {
+    // Prefer the well-known admin container name; fall back to matching this
+    // process's own container by hostname (Docker defaults it to the short id).
+    const hn = os.hostname()
+    return (
+      containers.find((c) => c.Names.includes(`/${DockerService.ADMIN_CONTAINER_NAME}`)) ??
+      containers.find((c) => c.Id.startsWith(hn))
+    )
+  }
+
   private async _resolveHostStorageRoot(): Promise<string> {
     if (this._hostStorageRoot) return this._hostStorageRoot
     const fallback = env.get('NOMAD_STORAGE_PATH', DockerService.DEFAULT_HOST_STORAGE_ROOT)
     try {
       const adminStorageDest = DockerService.ADMIN_STORAGE_DEST
       const containers = await this.docker.listContainers({ all: true })
-      // Prefer the well-known admin container name; fall back to matching this
-      // process's own container by hostname (Docker defaults it to the short id).
-      let adminInfo = containers.find((c) =>
-        c.Names.includes(`/${DockerService.ADMIN_CONTAINER_NAME}`)
-      )
-      if (!adminInfo) {
-        const hn = os.hostname()
-        adminInfo = containers.find((c) => c.Id.startsWith(hn))
-      }
+      const adminInfo = this._findAdminContainer(containers)
       if (!adminInfo) return (this._hostStorageRoot = fallback)
 
       const inspected = await this.docker.getContainer(adminInfo.Id).inspect()

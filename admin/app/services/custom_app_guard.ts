@@ -1,4 +1,5 @@
 import { dirname, normalize } from 'node:path'
+import type { ContainerInfo } from 'dockerode'
 import env from '#start/env'
 
 /**
@@ -18,7 +19,21 @@ export interface GuardEvaluation {
 }
 
 /** Absolute host directories that must never be bind-mounted into a custom container. */
-const SYSTEM_BLOCK_PREFIXES = ['/etc', '/proc', '/sys', '/boot', '/dev', '/run', '/var/run']
+const SYSTEM_BLOCK_PREFIXES = [
+  '/etc',
+  '/proc',
+  '/sys',
+  '/boot',
+  '/dev',
+  '/run',
+  '/var/run',
+  '/root',
+  '/var/spool/cron',
+  '/var/lib/docker',
+]
+
+/** Where the MySQL and Redis containers keep their data, inside the container. */
+const DATABASE_MOUNT_DESTINATIONS = ['/var/lib/mysql', '/data']
 
 /** Registries we ship curated apps from; anything else is allowed but warned on. */
 const TRUSTED_REGISTRIES = ['docker.io', 'registry-1.docker.io', 'ghcr.io', 'lscr.io', 'quay.io']
@@ -39,12 +54,38 @@ function isWithin(child: string, ancestor: string): boolean {
 }
 
 /**
+ * Host paths of NOMAD's own compose files and database folders, read from Docker because users who
+ * run their own compose file put them anywhere. The whole install directory is deliberately not
+ * included: for a compose file in /home/me, that would block /home/me/media.
+ */
+export function getProtectedHostPaths(
+  admin: ContainerInfo | undefined,
+  containers: ContainerInfo[]
+): string[] {
+  const project = admin?.Labels?.['com.docker.compose.project']
+  if (!admin || !project) return []
+
+  const composeFiles = admin.Labels['com.docker.compose.project.config_files']?.split(',') ?? []
+  const databaseDirs = containers
+    .filter((c) => c.Labels?.['com.docker.compose.project'] === project)
+    .flatMap((c) => c.Mounts ?? [])
+    .filter((m) => m.Type === 'bind' && DATABASE_MOUNT_DESTINATIONS.includes(m.Destination))
+    .map((m) => m.Source)
+
+  return [...composeFiles, ...databaseDirs]
+    .filter((p) => p.startsWith('/'))
+    .map(normalizeHostPath)
+}
+
+/**
  * Evaluate user-supplied bind mounts. Hard-blocks the Docker socket, core system directories,
- * and any mount at or above project-nomad's own install tree (which would expose its code/data).
+ * any mount at or above project-nomad's own install tree (which would expose its code/data), and
+ * any mount overlapping `protectedPaths` (see getProtectedHostPaths).
  * Warns on any host path outside the managed storage root.
  */
 export function evaluateBindMounts(
-  volumes: { host_path: string; container_path: string }[]
+  volumes: { host_path: string; container_path: string }[],
+  protectedPaths: string[] = []
 ): GuardEvaluation {
   const blocked: string[] = []
   const warnings: string[] = []
@@ -89,8 +130,12 @@ export function evaluateBindMounts(
       continue
     }
 
-    // At or above project-nomad's own install tree (covers `/`, `/opt`, `/opt/project-nomad`).
-    if (host === installRoot || isWithin(installRoot, host)) {
+    // At or above project-nomad's own install tree (covers `/`, `/opt`, `/opt/project-nomad`), or
+    // overlapping its compose files or database folders.
+    if (
+      isWithin(installRoot, host) ||
+      protectedPaths.some((p) => isWithin(host, p) || isWithin(p, host))
+    ) {
       blocked.push(
         `Mounting "${hostPath}" would expose project-nomad's own files and is not allowed.`
       )
@@ -153,8 +198,9 @@ export function evaluateImageReference(image: string): GuardEvaluation {
 export function evaluateCustomApp(input: {
   image?: string
   volumes?: { host_path: string; container_path: string }[]
+  protectedPaths?: string[]
 }): GuardEvaluation {
-  const bind = evaluateBindMounts(input.volumes ?? [])
+  const bind = evaluateBindMounts(input.volumes ?? [], input.protectedPaths)
   const img = input.image ? evaluateImageReference(input.image) : { blocked: [], warnings: [] }
   return {
     blocked: [...bind.blocked, ...img.blocked],
