@@ -1,6 +1,10 @@
 import vine from '@vinejs/vine'
 import ipaddr from 'ipaddr.js'
 
+// NAT64, 6to4 and Teredo addresses embed an IPv4 address, so they can hide a
+// blocked one from the checks below (e.g. 64:ff9b::a9fe:a9fe → 169.254.169.254).
+const IPV6_TRANSITION_RANGES = new Set<string>(['rfc6052', '6to4', 'teredo'])
+
 /**
  * Checks whether a URL points to a loopback or link-local address.
  * Used to prevent SSRF — the server should not fetch from localhost
@@ -10,7 +14,7 @@ import ipaddr from 'ipaddr.js'
  * ALLOWED because NOMAD is a LAN appliance and users may host content
  * mirrors on their local network.
  *
- * Throws an error if the URL is a loopback or link-local address.
+ * Throws an error if the URL is a loopback, link-local or IPv6 transition address.
  */
 export function assertNotPrivateUrl(urlString: string): void {
   const parsed = new URL(urlString)
@@ -51,6 +55,11 @@ export function assertNotPrivateUrl(urlString: string): void {
       `Download URL must not point to a loopback or link-local address: ${addr.toNormalizedString()}`
     )
   }
+  if (IPV6_TRANSITION_RANGES.has(range)) {
+    throw new Error(
+      `Download URL must not use an IPv6 transition address: ${addr.toNormalizedString()}`
+    )
+  }
 }
 
 /**
@@ -64,6 +73,7 @@ export function assertNotPrivateUrl(urlString: string): void {
  * It blocks only:
  *   - the cloud instance-metadata IP (169.254.169.254), to avoid leaking
  *     IAM creds on a misconfigured cloud VM
+ *   - IPv6 transition addresses, which can embed that IP
  *   - non-HTTP schemes (file:, gopher:, etc.)
  */
 // Canonical cloud instance-metadata addresses. AWS, GCP, Azure, DigitalOcean,
@@ -107,6 +117,9 @@ export function assertNotCloudMetadataUrl(urlString: string): void {
     addr.kind() === 'ipv4' ? BLOCKED_METADATA_IPV4 : BLOCKED_METADATA_IPV6
   if (blocked.has(canonical)) {
     throw new Error(`URL must not point to the cloud instance metadata endpoint: ${canonical}`)
+  }
+  if (IPV6_TRANSITION_RANGES.has(addr.range())) {
+    throw new Error(`URL must not use an IPv6 transition address: ${canonical}`)
   }
 }
 

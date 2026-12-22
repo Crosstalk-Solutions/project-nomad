@@ -13,6 +13,7 @@ import { inject } from '@adonisjs/core'
 import type { HttpContext } from '@adonisjs/core/http'
 import { SERVICE_NAMES } from '../../constants/service_names.js'
 import { DEFAULT_KEEP_ALIVE } from '../../constants/ollama.js'
+import { probeRemoteEndpoint } from '../utils/remote_endpoint.js'
 import { resolveResponseStyle } from '../utils/response_style.js'
 import { resolveSamplerProfile } from '../utils/sampler.js'
 import type { PipelineTrace } from '../../types/rag.js'
@@ -397,9 +398,7 @@ export default class OllamaController {
       return { configured: false, connected: false }
     }
     try {
-      const testResponse = await fetch(`${remoteUrl.replace(/\/$/, '')}/v1/models`, {
-        signal: AbortSignal.timeout(3000),
-      })
+      const testResponse = await probeRemoteEndpoint(remoteUrl, 3000)
       return { configured: true, connected: testResponse.ok }
     } catch {
       return { configured: true, connected: false }
@@ -441,11 +440,8 @@ export default class OllamaController {
       })
     }
 
-    // Test connectivity via OpenAI-compatible /v1/models endpoint (works with Ollama, LM Studio, llama.cpp, etc.)
     try {
-      const testResponse = await fetch(`${remoteUrl.replace(/\/$/, '')}/v1/models`, {
-        signal: AbortSignal.timeout(5000),
-      })
+      const testResponse = await probeRemoteEndpoint(remoteUrl, 5000)
       if (!testResponse.ok) {
         return response.status(400).send({
           success: false,
