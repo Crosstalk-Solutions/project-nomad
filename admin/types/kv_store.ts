@@ -9,6 +9,8 @@ export const KV_STORE_SCHEMA = {
   // pipeline (hasDocuments, the query-rewrite LLM call, and the Qdrant search),
   // which matters on small hardware and when the KB is small or empty.
   'rag.enabled':                'boolean',
+  // The knowledge base embedder's output for a fixed sentence, to tell a faithful copy from a different build
+  'rag.embedderFingerprint':    'string',
   // Relevance floor for retrieved chunks, as a stringified number in [0,1]
   // ("0.6"). Unset means "use RAG_MIN_FINAL_SCORE"; "0" explicitly means off.
   // Stored as the number rather than a preset name so retuning the presets in
