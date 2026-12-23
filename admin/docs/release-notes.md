@@ -8,6 +8,7 @@
 - **Benchmark**: cancel a running benchmark, and optionally delete the AI model the run downloaded (#1614). Thanks @roop37 for the contribution!
 - **Chat**: add Copy buttons to assistant answers and code blocks (#1580). Thanks @chriscrosstalk and @jakeaturner for the contribution!
 - **Chat**: delete a single chat from the sidebar (#1583). Thanks @FuryNocturn for the contribution!
+- **Drug Reference**: support partial matches in drug name searches (#1689). Thanks @raphpunk for the contribution!
 - **Information Library**: search all installed books from the Command Center (#1532). Thanks @MiguelGalrao and @jakeaturner for the contribution!
 - **Information Library**: dark mode (#1695). Thanks @raphpunk for the contribution!
 - **Maps**: pin layers with per-layer export and import, and move pins between layers (#1582). Thanks @chriscrosstalk and @jakeaturner for the contribution!
@@ -22,6 +23,7 @@
 - **AI**: protect shared remote models during benchmarks, and reset the remote model opt-in when the remote URL changes (#1737). Thanks @jakeaturner for the contribution!
 - **AI**: size the context window from the user's setting when NOMAD doesn't own the AI server (#1771). Thanks @jakeaturner and @Rijaak for the contribution!
 - **AI**: show a remote AI Assistant's real status, and stop offering updates and reinstalls for a container NOMAD doesn't run (#1771). Thanks @jakeaturner and @ToddKirchner for the contribution!
+- **Apps**: automatically clear installations stuck in the 'installing' state (#1786). Thanks @chriscrosstalk for the contribution!
 - **Collections**: re-key renamed ZIMs before checking for updates, so their updates appear again (#1718). Thanks @chriscrosstalk for the contribution!
 - **Downloads**: report a retrying model download as queued, not failed (#1368). Thanks @mmoyles87 for the contribution!
 - **Downloads**: reconcile the knowledge base when a retry finds the new ZIM already on disk, so the old chunks are removed and the new version is indexed (#1734). Thanks @NX211 and @jakeaturner for the contribution!
@@ -29,6 +31,7 @@
 **Downloads**: name downloaded files from the URL path only, keep them inside the content folder, and refuse redirects or hostnames that lead to loopback, link-local or cloud metadata addresses. Mirrors on your LAN still work (GHSA-2p5f-ghhf-fjf7). Thanks @360AlphaLab and @FuryNocturn for the report and @jakeaturner for the fix!
 - **Drug Reference**: resolve drug-data storage from the working directory, so the download works outside the admin container (#1500). Thanks @sjortiz for the contribution!
 - **Drug Reference**: name and classify the two thirds of labels that have no openfda block, stop fallback names running into the ingredient list, and sort the "Other" group last (#1686, #1775). Thanks @raphpunk and @jakeaturner for the contribution!
+- **Drug Reference**: improve handling and pacing of openFDA requests to avoid unexpected rate limiting (#1789). Thanks @chriscrosstalk for the contribution!
 - **Information Library**: don't reopen unchanged ZIMs after a download (#1436). Thanks @Partha-dev01 for the contribution!
 - **Install**: report Docker failures in the start and stop scripts (#1598). Thanks @DisneyMjr for the contribution!
 - **Install**: repair the installer preflight test, resolve mount paths, and run the test in CI (#1608). Thanks @rcronk for the contribution!
@@ -47,6 +50,8 @@
 - **Security**: fix an open redirect and response header injection in the translation proxy, and reject malformed request targets (GHSA-j27m-xvcq-f2vj). If you have Translated Library installed, update it to 0.2.0 from the Supply Depot to get the fix. Thanks @fazralbs for reporting and @jakeaturner for the fix!
 - **Security**: reject NAT64, 6to4 and Teredo IPv6 addresses in download and remote AI server URLs, since they can hide a blocked address, and stop following redirects when checking a remote AI server. If your server redirects (such as HTTP to HTTPS), enter its final URL (GHSA-m56v-j79f-89jx). Thanks @tonghuaroota and @FuryNocturn for the report and @jakeaturner for the fix!
 - **Settings**: stop exposing the Homebox API key pepper through the settings API, and only accept a remote AI server URL through the endpoint that validates it. Thanks @FuryNocturn and @jakeaturner for the contribution!
+- **System**: improve GPU detection and reporting on WSL (#1788). Thanks @chriscrosstalk for the contribution!
+- **System**: remember Ollama's GPU startup log line even if log rotation occurs (#1787). Thanks @chriscrosstalk for the contribution!
 
 ### Improvements
 - **AI**: resolve the AI backend and whether NOMAD owns it in one place (#1771). Thanks @jakeaturner for the contribution!
@@ -54,6 +59,8 @@
 - **Docs**: use a neutral creator packs worker example in the config docs (#1716). Thanks @NginxL for the contribution!
 - **Tests**: run the renamed-ZIM sync as a Japa spec, and fix the drug reference whitespace test (#1746, #1774). Thanks @raphpunk and @jakeaturner for the contribution!
 - **Tests**: cover `rebuildFromDisk` reusing unchanged ZIMs. Thanks @jakeaturner for the contribution!
+- **UI**: allow users to hide the 'Search all books' bar on the home page (#1782). Thanks @chriscrosstalk for the contribution!
+- **UI**: Improve display of long file names, warnings, and confirmations (#1791). Thanks @Yi-111-a and @chriscrosstalk for the contribution!
 
 ## Version 1.35.3 - December 8, 2026
 
