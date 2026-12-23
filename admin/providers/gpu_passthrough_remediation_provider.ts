@@ -105,7 +105,11 @@ export default class GpuPassthroughRemediationProvider {
         // container, but a CPU-only container does not ship nvidia-smi, so the exec
         // returned an error string that the alphabetic-output check mistook for
         // "healthy" — a false negative that suppressed all auto-remediation.
-        const backend = classifyOllamaComputeBackend(await readOllamaStartupLogs(container, inspect))
+        // This runs once per boot and no request waits on it, so allow a multi-GB log
+        // far longer than the default timeout: giving up here skips the repair.
+        const backend = classifyOllamaComputeBackend(
+          await readOllamaStartupLogs(container, inspect, STARTUP_LOG_TIMEOUT_MS)
+        )
 
         if (backend === 'gpu') {
           logger.info(
@@ -206,3 +210,6 @@ export default class GpuPassthroughRemediationProvider {
  * provider. Bounds a reinstall loop when the GPU cannot be accelerated.
  */
 const AUTO_REMEDIATE_COOLDOWN_MS = 60 * 60 * 1000 // 1 hour
+
+/** How long the one-shot boot check waits for Ollama's startup log. */
+const STARTUP_LOG_TIMEOUT_MS = 2 * 60 * 1000
