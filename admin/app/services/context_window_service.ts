@@ -7,6 +7,7 @@ import { SystemService } from '#services/system_service'
 import {
   UNKNOWN_BACKEND_CONTEXT,
   computeKvBytesPerToken,
+  computeSlidingWindowKvBytes,
   estimateKvBytesPerToken,
   inferenceMemoryBudget,
   parseParameterBillions,
@@ -95,12 +96,14 @@ export class ContextWindowService {
     const kvBytesPerToken =
       computeKvBytesPerToken(info.rawModelInfo) ??
       estimateKvBytesPerToken(parseParameterBillions(info.parameterSize, model))
+    const kvFixedBytes = computeSlidingWindowKvBytes(info.rawModelInfo)
 
     const remote = await this._isRemoteBackend()
     const decision = resolveContextWindow({
       modelMaxCtx: info.contextLength,
       modelfileNumCtx: info.modelfileNumCtx,
       kvBytesPerToken,
+      kvFixedBytes,
       availableBytes: await this._availableBytes(),
       modelBytes: await this._modelBytes(model),
       userCap,
@@ -111,6 +114,7 @@ export class ContextWindowService {
     logger.info(
       `[ContextWindow] ${model}: ${decision.contextWindow} tokens (limited by ${decision.limitedBy}; ` +
         `${(kvBytesPerToken / 1024).toFixed(0)} KiB/token KV` +
+        `${kvFixedBytes > 0 ? ` + ${(kvFixedBytes / 2 ** 20).toFixed(0)} MiB sliding window` : ''}` +
         `${decision.affordableTokens !== undefined ? `, ~${decision.affordableTokens} affordable` : ''}` +
         `${remote ? '; remote backend, memory not measurable from this host' : ''})`
     )

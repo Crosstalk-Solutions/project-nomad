@@ -5,6 +5,7 @@ import {
   UNKNOWN_BACKEND_CONTEXT,
   CPU_RAM_SHARE,
   computeKvBytesPerToken,
+  computeSlidingWindowKvBytes,
   estimateKvBytesPerToken,
   inferenceMemoryBudget,
   parseParameterBillions,
@@ -13,6 +14,7 @@ import {
   readModelfileNumCtx,
   resolveContextWindow,
   snapToLadder,
+  withheldKvLayoutKeys,
 } from '../../app/utils/context_window.js'
 
 const GB = 2 ** 30
@@ -63,10 +65,173 @@ test('uses grouped-query KV head count, not attention head count', () => {
   assert.equal(computeKvBytesPerToken(noGqa), 4 * computeKvBytesPerToken(LLAMA3_8B_INFO)!)
 })
 
+/** GGUF metadata for qwen3.5:0.8b: a scalar KV head count, full attention every 4th layer. */
+const QWEN35_08B_INFO = {
+  'general.architecture': 'qwen35',
+  'qwen35.attention.head_count': 8,
+  'qwen35.attention.head_count_kv': 2,
+  'qwen35.attention.key_length': 256,
+  'qwen35.block_count': 24,
+  'qwen35.full_attention_interval': 4,
+}
+
+/** GGUF metadata for qwen3.5:122b: KV heads listed per layer, 0 on the linear-attention layers. */
+const QWEN35_122B_INFO = {
+  'general.architecture': 'qwen35moe',
+  'qwen35moe.attention.head_count': 32,
+  'qwen35moe.attention.head_count_kv': Array.from({ length: 48 }, (_, i) => (i % 4 === 3 ? 2 : 0)),
+  'qwen35moe.attention.key_length': 256,
+  'qwen35moe.block_count': 48,
+  'qwen35moe.full_attention_interval': 4,
+}
+
+test('hybrid attention: only every Nth layer keeps a KV cache (#1406)', () => {
+  // 2 (K+V) * 6 full-attention layers * 2 kv-heads * 256 head_dim * 2 bytes.
+  assert.equal(computeKvBytesPerToken(QWEN35_08B_INFO), 12 * KIB)
+})
+
+test('hybrid attention: per-layer KV head counts are summed (#1406)', () => {
+  // 2 (K+V) * (12 layers * 2 kv-heads) * 256 head_dim * 2 bytes. Charging all 48
+  // layers at head_count 32 came to 1.5 MiB/token and held the 122b to 8K.
+  assert.equal(computeKvBytesPerToken(QWEN35_122B_INFO), 24 * KIB)
+})
+
+test('flags the per-layer arrays that /api/show withheld', () => {
+  const key = 'qwen35moe.attention.head_count_kv'
+  assert.deepEqual(withheldKvLayoutKeys({ ...QWEN35_122B_INFO, [key]: null }), [key])
+  assert.deepEqual(withheldKvLayoutKeys({ ...QWEN35_122B_INFO, [key]: [] }), [key])
+  assert.deepEqual(withheldKvLayoutKeys(QWEN35_122B_INFO), [])
+  assert.deepEqual(withheldKvLayoutKeys(LLAMA3_8B_INFO), [])
+  assert.deepEqual(withheldKvLayoutKeys(undefined), [])
+  // Gemma 4 through plain /api/show on Ollama 0.33.3: both arrays come back null.
+  assert.deepEqual(
+    withheldKvLayoutKeys({
+      ...GEMMA4_12B_INFO,
+      'gemma4.attention.head_count_kv': null,
+      'gemma4.attention.sliding_window_pattern': null,
+    }),
+    ['gemma4.attention.head_count_kv', 'gemma4.attention.sliding_window_pattern']
+  )
+})
+
+test('a withheld KV head array still counts only full-attention layers', () => {
+  const withheld = { ...QWEN35_122B_INFO, 'qwen35moe.attention.head_count_kv': null }
+  // Falls back to head_count (32) over the 12 full-attention layers.
+  assert.equal(computeKvBytesPerToken(withheld), 2 * 12 * 32 * 256 * 2)
+})
+
+/** Every 6th layer global, the other five sliding-window: Gemma 4's layout. */
+const GEMMA_PATTERN = (layers: number) => Array.from({ length: layers }, (_, i) => (i + 1) % 6 !== 0)
+
+/** Verbose /api/show model_info for gemma4:12b-it-qat, trimmed to the keys we read. */
+const GEMMA4_12B_INFO = {
+  'general.architecture': 'gemma4',
+  'gemma4.attention.head_count': 16,
+  'gemma4.attention.head_count_kv': Array.from({ length: 48 }, (_, i) => ((i + 1) % 6 === 0 ? 1 : 8)),
+  'gemma4.attention.key_length': 512,
+  'gemma4.attention.key_length_swa': 256,
+  'gemma4.attention.shared_kv_layers': 0,
+  'gemma4.attention.sliding_window': 1024,
+  'gemma4.attention.sliding_window_pattern': GEMMA_PATTERN(48),
+  'gemma4.attention.value_length': 512,
+  'gemma4.attention.value_length_swa': 256,
+  'gemma4.block_count': 48,
+  'gemma4.context_length': 262144,
+}
+
+/** Verbose /api/show model_info for gemma4:e4b: scalar KV heads, last 18 layers share a cache. */
+const GEMMA4_E4B_INFO = {
+  'general.architecture': 'gemma4',
+  'gemma4.attention.head_count': 8,
+  'gemma4.attention.head_count_kv': 2,
+  'gemma4.attention.key_length': 512,
+  'gemma4.attention.key_length_swa': 256,
+  'gemma4.attention.shared_kv_layers': 18,
+  'gemma4.attention.sliding_window': 512,
+  'gemma4.attention.sliding_window_pattern': GEMMA_PATTERN(42),
+  'gemma4.attention.value_length': 512,
+  'gemma4.attention.value_length_swa': 256,
+  'gemma4.block_count': 42,
+  'gemma4.context_length': 131072,
+}
+
+/** /api/show model_info for gemma3:4b: a sliding window but no per-layer pattern. */
+const GEMMA3_4B_INFO = {
+  'general.architecture': 'gemma3',
+  'gemma3.attention.head_count': 8,
+  'gemma3.attention.head_count_kv': 4,
+  'gemma3.attention.key_length': 256,
+  'gemma3.attention.sliding_window': 1024,
+  'gemma3.attention.value_length': 256,
+  'gemma3.block_count': 34,
+  'gemma3.context_length': 131072,
+}
+
+const MIB = 2 ** 20
+
+test('sliding window: only the global layers grow with the context (#1446)', () => {
+  // 2 (K+V) * 8 global layers * 1 kv-head * 512 head_dim * 2 bytes. Charging all
+  // 48 layers at head_count 16 came to 1.5 MiB/token and floored the 12b at 4K.
+  assert.equal(computeKvBytesPerToken(GEMMA4_12B_INFO), 16 * KIB)
+  // The 40 sliding-window layers hold 1024 tokens of 8 kv-heads at 256 apiece.
+  assert.equal(computeSlidingWindowKvBytes(GEMMA4_12B_INFO), 40 * 8 * (256 + 256) * 2 * 1024)
+  assert.equal(computeSlidingWindowKvBytes(GEMMA4_12B_INFO), 320 * MIB)
+})
+
+test('sliding window: layers sharing an earlier cache keep none (#1446)', () => {
+  // Layers 24-41 reuse earlier caches. Of layers 0-23, 4 are global and 20 slide.
+  // Measured on an RTX 5060 at f16: ~18 KiB/token from 4K to 64K.
+  assert.equal(computeKvBytesPerToken(GEMMA4_E4B_INFO), 4 * 2 * (512 + 512) * 2)
+  assert.equal(computeKvBytesPerToken(GEMMA4_E4B_INFO), 16 * KIB)
+  assert.equal(computeSlidingWindowKvBytes(GEMMA4_E4B_INFO), 20 * 2 * (256 + 256) * 2 * 512)
+})
+
+test('sliding window: Gemma 3 has no pattern key, so its fixed 5:1 layout is assumed', () => {
+  // 5 global layers of 34. Measured on an RTX 5060 at f16: ~21 KiB/token.
+  assert.equal(computeKvBytesPerToken(GEMMA3_4B_INFO), 5 * 4 * (256 + 256) * 2)
+  assert.equal(computeKvBytesPerToken(GEMMA3_4B_INFO), 20 * KIB)
+  assert.equal(computeSlidingWindowKvBytes(GEMMA3_4B_INFO), 29 * 4 * (256 + 256) * 2 * 1024)
+})
+
+test('sliding window: a withheld pattern charges every layer per token, never less', () => {
+  const withheld = { ...GEMMA4_12B_INFO, 'gemma4.attention.sliding_window_pattern': null }
+  // #1432's number: all 48 layers, 328 kv-heads in total, at the global head size.
+  assert.equal(computeKvBytesPerToken(withheld), 2 * (40 * 8 + 8 * 1) * 512 * 2)
+  assert.equal(computeSlidingWindowKvBytes(withheld), 0)
+})
+
+test('models without a sliding window have no fixed KV cost', () => {
+  assert.equal(computeSlidingWindowKvBytes(LLAMA3_8B_INFO), 0)
+  assert.equal(computeSlidingWindowKvBytes(QWEN35_122B_INFO), 0)
+  assert.equal(computeSlidingWindowKvBytes(undefined), 0)
+})
+
 test('KV computation returns undefined on incomplete metadata', () => {
   assert.equal(computeKvBytesPerToken({ 'general.architecture': 'llama' }), undefined)
   assert.equal(computeKvBytesPerToken({}), undefined)
   assert.equal(computeKvBytesPerToken(undefined), undefined)
+})
+
+test('sliding-window KV is taken off the memory before dividing by the per-token cost', () => {
+  const inputs = { modelMaxCtx: 262144, kvBytesPerToken: 16 * KIB, availableBytes: 4 * GB }
+  const without = resolveContextWindow(inputs)
+  const withFixed = resolveContextWindow({ ...inputs, kvFixedBytes: 320 * MIB })
+  assert.equal(without.affordableTokens, Math.floor((4 * GB * 0.8) / (16 * KIB)))
+  assert.equal(withFixed.affordableTokens, Math.floor((4 * GB * 0.8 - 320 * MIB) / (16 * KIB)))
+})
+
+test('gemma4:12b on the #1446 reporter\'s 12 GB card gets a usable window', () => {
+  // The reporter's log: "1536 KiB/token KV, ~2007 affordable", so ~2.9 GiB was left
+  // for the KV cache after the weights.
+  const forKv = 2007 * 1536 * KIB
+  const d = resolveContextWindow({
+    modelMaxCtx: 262144,
+    kvBytesPerToken: computeKvBytesPerToken(GEMMA4_12B_INFO)!,
+    kvFixedBytes: computeSlidingWindowKvBytes(GEMMA4_12B_INFO),
+    availableBytes: forKv / 0.8,
+  })
+  assert.equal(d.contextWindow, 131072)
+  assert.equal(d.limitedBy, 'memory')
 })
 
 test('KV estimate falls back by parameter size, monotonically', () => {
