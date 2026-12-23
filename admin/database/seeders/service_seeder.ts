@@ -3,7 +3,7 @@ import { BaseSeeder } from '@adonisjs/lucid/seeders'
 import { ModelAttributes } from '@adonisjs/lucid/types/model'
 import env from '#start/env'
 import { SERVICE_NAMES } from '../../constants/service_names.js'
-import { KIWIX_LIBRARY_CMD } from '../../constants/kiwix.js'
+import { KIWIX_LIBRARY_CMD, KIWIX_THEME_ENV } from '../../constants/kiwix.js'
 import {
   mergeContainerConfigPreservingHostPorts,
   mergeUiLocationPreservingHostPort,
@@ -48,6 +48,8 @@ export default class ServiceSeeder extends BaseSeeder {
       source_repo: 'https://github.com/kiwix/kiwix-tools',
       container_command: KIWIX_LIBRARY_CMD,
       container_config: JSON.stringify({
+        // Dark mode for the Information Library (see constants/kiwix.ts).
+        Env: [KIWIX_THEME_ENV],
         HostConfig: {
           RestartPolicy: { Name: 'unless-stopped' },
           Binds: [`${ServiceSeeder.NOMAD_STORAGE_ABS_PATH}/zim:/data`],
@@ -550,7 +552,7 @@ export default class ServiceSeeder extends BaseSeeder {
       description:
         'Read the Information Library in another language. Machine translation that works offline, on CPU',
       icon: 'IconWorld',
-      container_image: 'ghcr.io/crosstalk-solutions/project-nomad-translate:0.1.2',
+      container_image: 'ghcr.io/crosstalk-solutions/project-nomad-translate:0.2.0',
       source_repo: 'https://github.com/browsermt/bergamot-translator',
       container_command: null,
       container_config: JSON.stringify({

@@ -8,11 +8,11 @@ const useServiceInstalledStatus = (serviceName: string) => {
     queryFn: () => api.getSystemServices(),
   })
 
-  const isInstalled = data?.some(
-    (service) => service.service_name === serviceName && service.installed
-  )
+  const service = data?.find((s) => s.service_name === serviceName && s.installed)
+  const isInstalled = !!service
+  const isRunning = service?.status === 'running'
 
-  return { isInstalled, loading: isFetching }
+  return { isInstalled, isRunning, loading: isFetching }
 }
 
 export default useServiceInstalledStatus

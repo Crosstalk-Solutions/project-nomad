@@ -29,6 +29,10 @@ test('WSL placeholder adapter names are rejected', () => {
     'Microsoft Basic Render Driver',
     'microsoft basic render driver',
     'Microsoft Basic Display Adapter',
+    // #1676: si.graphics() reports the vendor separately, so the model arrives
+    // without the "Microsoft" prefix.
+    'Basic Render Driver',
+    'Basic Display Adapter',
   ]) {
     assert.equal(isUnresolvedGpuModel(s), true, s)
   }
@@ -48,6 +52,7 @@ test('real product names are never rejected', () => {
     'Device Manager Graphics 5000',
     'GeForce GTX 1080',
     'Microsoft Basic Render Driver Pro',
+    'Basic Render Driver Pro',
   ]) {
     assert.equal(isUnresolvedGpuModel(s), false, s)
   }

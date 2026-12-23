@@ -46,8 +46,9 @@ const EXCLUDE_EVAL_FILTER = {
 }
 import type { KbIngestStateValue } from '../../types/kb_ingest_state.js'
 import { ZIMExtractionService } from './zim_extraction_service.js'
+import { chunkTextHash, dedupeZimChunks } from '../utils/zim_chunk_dedupe.js'
 import { ZIM_BATCH_SIZE } from '../../constants/zim_extraction.js'
-import { hasMoreArticleBatches } from '../utils/zim_batch_decision.js'
+import { hasMoreArticleBatches, zimBatchEmbedFailed } from '../utils/zim_batch_decision.js'
 import { EMBEDDING_MODEL_NAME } from '../../constants/ollama.js'
 import {
   ProcessAndEmbedFileResponse,
@@ -187,6 +188,12 @@ export class RagService {
         field_name: 'active',
         field_schema: 'bool',
       })
+      // Lets processZIMFile ask "which of these texts are already stored for this
+      // file?" in one filtered scroll instead of a table scan (#1438).
+      await this.qdrant!.createPayloadIndex(collectionName, {
+        field_name: 'text_hash',
+        field_schema: 'keyword',
+      })
 
       // Backfill: stamp `active: true` on any point that predates this field.
       // `is_empty` (not a match-all filter) means this only ever touches points
@@ -202,7 +209,7 @@ export class RagService {
       // Only memoize after every step succeeded, so a partial failure is retried
       this.ensuredCollections.add(collectionName)
     } catch (error) {
-      logger.error('Error ensuring Qdrant collection:', error)
+      logger.error({ err: error }, 'Error ensuring Qdrant collection')
       throw error
     }
   }
@@ -366,14 +373,14 @@ export class RagService {
 
         if (!embeddingModel) {
           try {
-            const downloadResult = await this.ollamaService.downloadModel(EMBEDDING_MODEL_NAME)
+            const downloadResult = await this.ollamaService.ensureModel(EMBEDDING_MODEL_NAME)
             if (!downloadResult.success) {
               throw new Error(downloadResult.message || 'Unknown error during model download')
             }
           } catch (modelError) {
             logger.error(
-              `[RAG] Embedding model ${EMBEDDING_MODEL_NAME} not found locally and failed to download:`,
-              modelError
+              { err: modelError },
+              `[RAG] Embedding model ${EMBEDDING_MODEL_NAME} is not on the AI server and was not downloaded`
             )
             this.embeddingModelVerified = false
             return null
@@ -527,7 +534,7 @@ export class RagService {
       return { chunks: chunks.length }
     } catch (error) {
       console.error(error)
-      logger.error('[RAG] Error embedding text:', error)
+      logger.error({ err: error }, '[RAG] Error embedding text')
       return null
     }
   }
@@ -636,13 +643,30 @@ export class RagService {
       `[RAG] Extracted ${zimChunks.length} chunks from ZIM file with enhanced metadata (file totalArticles=${totalArticles})`
     )
 
+    // Store each distinct text once per file. Scraped-site ZIMs repeat their
+    // banners, disclaimers and sidebars in every article, and those identical
+    // vectors degrade HNSW recall for the whole collection (#1438). Earlier
+    // batches win: a text already in Qdrant for this file is skipped here.
+    const storedHashes = await this._findStoredTextHashes(
+      filepath,
+      zimChunks.map((c) => c.text)
+    )
+    const { kept, droppedInBatch, droppedStored } = dedupeZimChunks(zimChunks, storedHashes)
+    if (droppedInBatch + droppedStored > 0) {
+      logger.info(
+        `[RAG] Skipping ${droppedInBatch + droppedStored} duplicate chunks (${droppedInBatch} repeated in this batch, ${droppedStored} already stored)`
+      )
+    }
+
     // Process each chunk individually with its metadata
     let totalChunks = 0
-    for (let i = 0; i < zimChunks.length; i++) {
-      const zimChunk = zimChunks[i]
+    let failedChunks = 0
+    for (let i = 0; i < kept.length; i++) {
+      const { chunk: zimChunk, hash: textHash } = kept[i]
       const result = await this.embedAndStoreText(zimChunk.text, {
         source: filepath,
         content_type: 'zim_article',
+        text_hash: textHash,
         // Without this the ZIM path writes points with no `collection` at all, so
         // getKnowledgeCollections() (which facets on it) never sees them.
         ...(collection ? { collection } : {}),
@@ -674,10 +698,27 @@ export class RagService {
 
       if (result) {
         totalChunks += result.chunks
+      } else {
+        failedChunks++
       }
 
       if (onProgress) {
-        await onProgress(((i + 1) / zimChunks.length) * 100)
+        await onProgress(((i + 1) / kept.length) * 100)
+      }
+    }
+
+    // Every chunk failing means the embedding backend is unusable, not that the
+    // batch was empty. Fail the batch so EmbedFileJob retries it in place instead
+    // of advancing through the archive and marking it indexed with 0 chunks (#1683).
+    // Only chunks that survived dedupe were attempted: a batch of nothing but
+    // already-stored duplicates is not a failure.
+    if (zimBatchEmbedFailed({ chunksAttempted: kept.length, chunksFailed: failedChunks })) {
+      return {
+        success: false,
+        message:
+          `None of the ${kept.length} chunks in this batch could be embedded. ` +
+          `Check that the embedding model (${EMBEDDING_MODEL_NAME}) is available on the AI host; ` +
+          'the underlying error is logged above.',
       }
     }
 
@@ -936,7 +977,7 @@ export class RagService {
         collection
       )
     } catch (error) {
-      logger.error('[RAG] Error processing and embedding file:', error)
+      logger.error({ err: error }, '[RAG] Error processing and embedding file')
       // Let the job see it so BullMQ skips the 30 retries that cannot succeed.
       if (error instanceof UnrecoverableError) throw error
       return { success: false, message: 'Error processing and embedding file.' }
@@ -1169,7 +1210,7 @@ export class RagService {
         },
       }))
     } catch (error) {
-      logger.error('[RAG] Error searching similar documents:', error)
+      logger.error({ err: error }, '[RAG] Error searching similar documents')
       return []
     }
   }
@@ -1431,7 +1472,7 @@ export class RagService {
         })
       )
     } catch (error) {
-      logger.error('Error retrieving stored files:', error)
+      logger.error({ err: error }, 'Error retrieving stored files')
       return []
     }
   }
@@ -1492,7 +1533,7 @@ export class RagService {
         message: collection ? `Moved to "${collection}".` : 'Moved to Uncategorized.',
       }
     } catch (error) {
-      logger.error('[RAG] Error updating file collection:', error)
+      logger.error({ err: error }, '[RAG] Error updating file collection')
       return { success: false, message: 'Error updating file collection.' }
     }
   }
@@ -1560,7 +1601,7 @@ export class RagService {
 
       return { success: true, message: active ? 'File is now active.' : 'File is now inactive.' }
     } catch (error) {
-      logger.error('[RAG] Error updating file active state:', error)
+      logger.error({ err: error }, '[RAG] Error updating file active state')
       return { success: false, message: 'Error updating file active state.' }
     }
   }
@@ -1637,7 +1678,7 @@ export class RagService {
         affectedCount,
       }
     } catch (error) {
-      logger.error('[RAG] Error updating KB collection active state:', error)
+      logger.error({ err: error }, '[RAG] Error updating KB collection active state')
       return {
         success: false,
         message: 'Error updating collection active state.',
@@ -1673,7 +1714,7 @@ export class RagService {
 
       return { success: true, message: `Renamed "${oldName}" to "${newName}".` }
     } catch (error) {
-      logger.error('[RAG] Error renaming knowledge collection:', error)
+      logger.error({ err: error }, '[RAG] Error renaming knowledge collection')
       return { success: false, message: 'Error renaming collection.' }
     }
   }
@@ -1705,7 +1746,7 @@ export class RagService {
 
       return { success: true, message: `"${name}" removed. Files moved to Uncategorized.` }
     } catch (error) {
-      logger.error('[RAG] Error deleting knowledge collection:', error)
+      logger.error({ err: error }, '[RAG] Error deleting knowledge collection')
       return { success: false, message: 'Error deleting collection.' }
     }
   }
@@ -1925,7 +1966,7 @@ export class RagService {
 
       return { ok: true, warnings: out }
     } catch (error) {
-      logger.error('[RAG] Error computing file warnings:', error)
+      logger.error({ err: error }, '[RAG] Error computing file warnings')
       return { ok: false, warnings: {} }
     }
   }
@@ -1973,7 +2014,7 @@ export class RagService {
 
       return { success: true, message: 'File removed from knowledge base.' }
     } catch (error) {
-      logger.error('[RAG] Error deleting file from knowledge base:', error)
+      logger.error({ err: error }, '[RAG] Error deleting file from knowledge base')
       return { success: false, message: 'Error deleting file from knowledge base.' }
     }
   }
@@ -2137,7 +2178,7 @@ export class RagService {
         message: `Nomad docs discovery completed. Dispatched ${filesToEmbed.length} embedding jobs.`,
       }
     } catch (error) {
-      logger.error('Error discovering Nomad docs:', error)
+      logger.error({ err: error }, 'Error discovering Nomad docs')
       return { success: false, message: 'Error discovering Nomad docs.' }
     }
   }
@@ -2311,7 +2352,7 @@ export class RagService {
       try {
         await this._deletePointsBySource(source)
       } catch (err) {
-        logger.error(`[RAG] Failed to delete prior points for ${source}; aborting re-embed:`, err)
+        logger.error({ err: err }, `[RAG] Failed to delete prior points for ${source}; aborting re-embed`)
         return {
           success: false,
           code: 'delete_failed',
@@ -2332,6 +2373,47 @@ export class RagService {
       success: true,
       message: force ? 'Re-embed queued for this file.' : 'Indexing queued for this file.',
     }
+  }
+
+  /**
+   * Which of these chunk texts does Qdrant already hold for `source`? Returns
+   * their hashes (see `chunkTextHash`). Points written before #1438 carry no
+   * `text_hash`, so they are invisible here; only newly ingested files get the
+   * cross-batch guarantee, and a re-index of an older file starts clean anyway
+   * because its points are deleted first.
+   */
+  private async _findStoredTextHashes(source: string, texts: string[]): Promise<Set<string>> {
+    const found = new Set<string>()
+    if (texts.length === 0) return found
+
+    // First call in a batch job: this both connects the client and creates the
+    // `text_hash` payload index the filter below relies on.
+    await this._ensureCollection(RagService.CONTENT_COLLECTION_NAME)
+
+    const hashes = [...new Set(texts.map((t) => chunkTextHash(t)))]
+    let offset: string | number | undefined
+
+    do {
+      const page = await this.qdrant!.scroll(RagService.CONTENT_COLLECTION_NAME, {
+        filter: {
+          must: [
+            { key: 'source', match: { value: this.sanitizeText(source) } },
+            { key: 'text_hash', match: { any: hashes } },
+          ],
+        },
+        with_payload: ['text_hash'],
+        with_vector: false,
+        limit: hashes.length,
+        ...(offset !== undefined ? { offset } : {}),
+      })
+      for (const point of page.points) {
+        const hash = point.payload?.text_hash
+        if (typeof hash === 'string') found.add(hash)
+      }
+      offset = (page.next_page_offset as string | number | null | undefined) ?? undefined
+    } while (offset !== undefined)
+
+    return found
   }
 
   /**
@@ -2421,7 +2503,7 @@ export class RagService {
       logger.info('[RAG] Starting knowledge base sync scan')
 
       await this.discoverNomadDocs(true).catch((error) => {
-        logger.error('[RAG] Error during Nomad docs discovery in sync process:', error)
+        logger.error({ err: error }, '[RAG] Error during Nomad docs discovery in sync process')
       })
 
       const { files: filesInStorage, scannedRoots } = await this._discoverKbFilesWithRoots()
@@ -2498,7 +2580,7 @@ export class RagService {
           await this.purgeIndexedSources(orphans)
           orphansPurged = orphans.length
         } catch (error) {
-          logger.error(`[RAG] Failed to purge orphaned sources:`, error)
+          logger.error({ err: error }, `[RAG] Failed to purge orphaned sources`)
         }
         logger.info(`[RAG] Purged ${orphansPurged}/${orphans.length} orphaned source(s)`)
       }
@@ -2596,7 +2678,7 @@ export class RagService {
         filesQueued: queuedCount,
       }
     } catch (error) {
-      logger.error('[RAG] Error scanning and syncing knowledge base:', error)
+      logger.error({ err: error }, '[RAG] Error scanning and syncing knowledge base')
       return { success: false, message: 'Error scanning and syncing knowledge base' }
     }
   }
@@ -2629,7 +2711,7 @@ export class RagService {
       logger.info('[RAG] Starting full re-embed (per-file replace)')
 
       await this.discoverNomadDocs(true).catch((error) => {
-        logger.error('[RAG] Error re-running Nomad docs discovery during re-embed:', error)
+        logger.error({ err: error }, '[RAG] Error re-running Nomad docs discovery during re-embed')
       })
 
       const filesInStorage = await this._discoverKbFiles()
@@ -2655,10 +2737,7 @@ export class RagService {
         try {
           await this._deletePointsBySource(filePath)
         } catch (err) {
-          logger.error(
-            `[RAG] Failed to delete prior points for ${filePath}; skipping dispatch:`,
-            err
-          )
+          logger.error({ err: err }, `[RAG] Failed to delete prior points for ${filePath}; skipping dispatch`)
           failedPaths.push(filePath)
           continue
         }
@@ -2701,7 +2780,7 @@ export class RagService {
         ...(failedPaths.length > 0 ? { failedPaths } : {}),
       }
     } catch (error) {
-      logger.error('[RAG] Error during re-embed:', error)
+      logger.error({ err: error }, '[RAG] Error during re-embed')
       return { success: false, message: 'Error during re-embed' }
     }
   }
@@ -2753,7 +2832,7 @@ export class RagService {
       // Force Nomad docs to be re-dispatched.
       await KVStore.setValue('rag.docsEmbedded', false)
       await this.discoverNomadDocs(true).catch((error) => {
-        logger.error('[RAG] Error re-running Nomad docs discovery after reset:', error)
+        logger.error({ err: error }, '[RAG] Error re-running Nomad docs discovery after reset')
       })
 
       const filesInStorage = await this._discoverKbFiles()
@@ -2784,7 +2863,7 @@ export class RagService {
         ...(failedPaths.length > 0 ? { failedPaths } : {}),
       }
     } catch (error) {
-      logger.error('[RAG] Error during reset & rebuild:', error)
+      logger.error({ err: error }, '[RAG] Error during reset & rebuild')
       return { success: false, message: 'Error during reset & rebuild' }
     }
   }

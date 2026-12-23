@@ -6,10 +6,12 @@ export const SETTINGS_KEYS: KVStoreKey[] = [
     'ui.hasVisitedEasySetup',
     'ui.theme',
     'ui.serviceLogsUrl',
+    'ui.librarySearchEnabled',
     'system.earlyAccess',
     'system.internetStatusTestUrl',
     'ai.assistantCustomName',
     'ai.remoteOllamaUrl',
+    'ai.manageRemoteModels',
     'ai.ollamaFlashAttention',
     'ai.autoThinking',
     'ai.tasksModel',
@@ -32,5 +34,5 @@ export const SETTINGS_KEYS: KVStoreKey[] = [
     'contentAutoUpdate.cooloffHours',
     'contentAutoUpdate.maxBytesPerWindow',
     'benchmark.rerunBannerDismissed',
-    'apps.homebox.apiKeyPepper'
+    // 'apps.homebox.apiKeyPepper' is a secret: never expose it through the settings endpoint.
 ];

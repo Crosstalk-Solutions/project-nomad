@@ -1,8 +1,9 @@
-import { Job } from 'bullmq'
+import { Job, UnrecoverableError } from 'bullmq'
 import { access, mkdir, constants } from 'node:fs/promises'
+import { join } from 'node:path'
 import logger from '@adonisjs/core/services/logger'
 import { QueueService } from '#services/queue_service'
-import { doResumableDownload } from '../utils/downloads.js'
+import { doResumableDownload, InsufficientDiskSpaceError } from '../utils/downloads.js'
 import { parseDrugLabelManifest, partZipPath, manifestBytesTotal } from '../../util/drug_labels.js'
 import type {
   DownloadDrugDataJobParams,
@@ -12,8 +13,28 @@ import type {
 } from '../../types/drug_reference.js'
 
 /** Where all part zips are staged on the bind-mounted storage volume. */
-export const STORAGE_BASE = '/app/storage/drug-data'
+export const STORAGE_BASE = join(process.cwd(), 'storage', 'drug-data')
 const MANIFEST_URL = 'https://api.fda.gov/download.json'
+
+/**
+ * download.open.fda.gov rate-limits NOMAD's download traffic as a whole, not just
+ * per box (#1779), so a box can see 429s it did nothing to cause. No pacing on one
+ * box can guarantee a clean run; what it can do is wait the limit out politely
+ * instead of failing, and not add load while it waits.
+ *
+ * - Retries wait 11 minutes (openFDA documents "wait at least 10 minutes" after a
+ *   429). Twelve attempts give each part about two hours to get through.
+ * - The next part waits 2 minutes after a downloaded part (a HEAD and a GET) and
+ *   1 minute after one already on disk (just the HEAD), so one box never bursts.
+ * - The downloads card says openFDA is busy while a part waits on a 429 retry
+ *   (download_service.ts), rather than a bare "Waiting...".
+ */
+const DOWNLOAD_RETRY = {
+  attempts: 12,
+  backoff: { type: 'fixed' as const, delay: 11 * 60_000 },
+}
+const PART_PACING_MS = 2 * 60_000
+const SKIPPED_PART_PACING_MS = 60_000
 
 /**
  * Phase A — Download (network-only failure domain).
@@ -44,10 +65,12 @@ export class DownloadDrugDataJob {
   // ─── Public API ────────────────────────────────────────────────────────────
 
   /**
-   * Dispatch the initial download (pass 0). Idempotent on the deterministic
-   * jobId. A finished/failed prior job under that id is cleared first so the
-   * "Download FDA data" button can always restart (resume is handled at the
-   * file level by doResumableDownload).
+   * Dispatch the initial download (pass 0). A no-op while any part is in flight:
+   * parts after the first run under auto-generated ids, so the whole queue is
+   * checked, not only the deterministic jobId. Finished and failed prior jobs are
+   * cleared first so the "Download FDA data" button can always restart (resume is
+   * handled at the file level by doResumableDownload) and an old failure can't
+   * resurface on the downloads card after a newer run succeeds.
    *
    * @param autoChain - dispatch the ingest phase after the last part. Default true.
    * @param resourceMeta - install-state identity when the install came through a
@@ -58,12 +81,14 @@ export class DownloadDrugDataJob {
     const queueService = QueueService.getInstance()
     const queue = queueService.getQueue(this.queue)
 
+    const inFlight = (await queue.getJobs(['active', 'waiting', 'delayed'])).find(Boolean)
+    if (inFlight) {
+      return { job: inFlight, created: false, message: 'Drug data download already running' }
+    }
+
+    await queue.clean(0, 0, 'failed')
     const existing = await queue.getJob(this.jobId)
     if (existing) {
-      const state = await existing.getState()
-      if (state === 'active' || state === 'waiting' || state === 'delayed') {
-        return { job: existing, created: false, message: 'Drug data download already running' }
-      }
       try {
         await existing.remove()
       } catch {
@@ -77,8 +102,7 @@ export class DownloadDrugDataJob {
         { autoChain, resourceMeta } satisfies DownloadDrugDataJobParams,
         {
           jobId: this.jobId,
-          attempts: 3,
-          backoff: { type: 'exponential', delay: 5000 },
+          ...DOWNLOAD_RETRY,
           removeOnComplete: { count: 5 },
           removeOnFail: { count: 5 },
         }
@@ -138,7 +162,9 @@ export class DownloadDrugDataJob {
       manifest = params.manifest
     }
 
-    const totalParts = params.totalParts ?? manifest.partitions.length
+    // `||`, not `??`: pass 0 stores totalParts 0 before fetching the manifest, and a
+    // retry after a failed fetch reads that 0 back.
+    const totalParts = params.totalParts || manifest.partitions.length
 
     if (partIndex >= totalParts) {
       logger.warn(
@@ -183,11 +209,15 @@ export class DownloadDrugDataJob {
 
     logger.info(`[DownloadDrugDataJob] ${partition.file} → ${zipPath}`)
     let partBytes = 0
+    let alreadyOnDisk = false
     await doResumableDownload({
       url: partition.file,
       filepath: zipPath,
       timeout: 300_000, // 5-minute per-chunk timeout
       allowedMimeTypes: [], // skip MIME check — zip content-type varies across CDNs
+      onComplete: async (_url, _filepath, { alreadyComplete }) => {
+        alreadyOnDisk = alreadyComplete
+      },
       onProgress: (progress) => {
         partBytes = progress.downloadedBytes
         const downloadFraction = progress.downloadedBytes / (progress.totalBytes || 1)
@@ -209,6 +239,12 @@ export class DownloadDrugDataJob {
           .catch(() => {})
         void job.updateData({ ...job.data, bytesDownloaded: progress.downloadedBytes }).catch(() => {})
       },
+    }).catch((error) => {
+      // Retrying won't free space: fail now with the reason instead of waiting out two hours.
+      if (error instanceof InsufficientDiskSpaceError || error?.code === 'ENOSPC') {
+        throw new UnrecoverableError(error.message)
+      }
+      throw error
     })
     logger.info(`[DownloadDrugDataJob] Download complete: ${zipPath} (${partBytes} bytes)`)
 
@@ -237,8 +273,9 @@ export class DownloadDrugDataJob {
       }
 
       await queue.add(DownloadDrugDataJob.key, continuationParams, {
-        attempts: 3,
-        backoff: { type: 'exponential', delay: 5000 },
+        ...DOWNLOAD_RETRY,
+        // Stay under openFDA's per-IP request limit (see PART_PACING_MS).
+        delay: alreadyOnDisk ? SKIPPED_PART_PACING_MS : PART_PACING_MS,
         removeOnComplete: { count: 5 },
         removeOnFail: { count: 5 },
       })
@@ -284,7 +321,7 @@ export class DownloadDrugDataJob {
         await mkdir(STORAGE_BASE, { recursive: true })
       } catch (mkdirErr) {
         await job.updateData({ ...job.data, phase: 'failed' })
-        throw new Error(
+        throw new UnrecoverableError(
           `Storage drive not available: cannot write to ${STORAGE_BASE} (${
             mkdirErr instanceof Error ? mkdirErr.message : String(mkdirErr)
           })`

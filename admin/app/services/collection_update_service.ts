@@ -4,7 +4,7 @@ import { DateTime } from 'luxon'
 import InstalledResource from '#models/installed_resource'
 import { RunDownloadJob } from '../jobs/run_download_job.js'
 import { ZIM_STORAGE_PATH } from '../utils/fs.js'
-import { join } from 'path'
+import { dirname, join } from 'path'
 import type {
   ResourceUpdateInfo,
   ContentUpdateCheckResult,
@@ -25,6 +25,10 @@ export class CollectionUpdateService {
    * state (version + cool-off anchor) so the auto-updater can act on it later.
    */
   async checkForUpdates(): Promise<ContentUpdateCheckResult> {
+    // Re-key rows for renamed resources first, or the catalog lookup below
+    // searches a former id that no longer exists upstream and finds no update.
+    await new CollectionManifestService().syncRenamedResources()
+
     // ZIM/map catalog update path only — exclude `dataset` resources (e.g. the
     // FDA drug labels), which are not filename-versioned and get their own
     // freshness path. No-op today (no dataset rows are written in this slice).
@@ -117,6 +121,11 @@ export class CollectionUpdateService {
 
     const filename = this.buildFilename(update)
     const filepath = this.buildFilepath(update, filename)
+
+    // Prevent path traversal. Returned, not thrown, so one bad row can't abort an auto-update run.
+    if (dirname(filepath) !== dirname(this.buildFilepath(update, 'x'))) {
+      return { success: false, error: 'Invalid filename' }
+    }
 
     const result = await RunDownloadJob.dispatch({
       url: update.download_url,

@@ -1,4 +1,6 @@
-import { dirname, normalize } from 'node:path'
+import { lstatSync, realpathSync } from 'node:fs'
+import { dirname, join, normalize, relative } from 'node:path'
+import type { ContainerInfo } from 'dockerode'
 import env from '#start/env'
 
 /**
@@ -18,7 +20,33 @@ export interface GuardEvaluation {
 }
 
 /** Absolute host directories that must never be bind-mounted into a custom container. */
-const SYSTEM_BLOCK_PREFIXES = ['/etc', '/proc', '/sys', '/boot', '/dev', '/run', '/var/run']
+const SYSTEM_BLOCK_PREFIXES = [
+  '/etc',
+  '/proc',
+  '/sys',
+  '/boot',
+  '/dev',
+  '/run',
+  '/var/run',
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/lib',
+  '/lib32',
+  '/lib64',
+  '/libx32',
+  '/snap',
+  '/root',
+  '/var/spool/cron',
+  '/var/lib/docker',
+  '/var/lib/containerd',
+]
+
+/** Where the admin container sees the storage root (the `/app/storage` bind in compose). */
+const ADMIN_STORAGE_VIEW = '/app/storage'
+
+/** Where the MySQL and Redis containers keep their data, inside the container. */
+const DATABASE_MOUNT_DESTINATIONS = ['/var/lib/mysql', '/data']
 
 /** Registries we ship curated apps from; anything else is allowed but warned on. */
 const TRUSTED_REGISTRIES = ['docker.io', 'registry-1.docker.io', 'ghcr.io', 'lscr.io', 'quay.io']
@@ -39,12 +67,68 @@ function isWithin(child: string, ancestor: string): boolean {
 }
 
 /**
- * Evaluate user-supplied bind mounts. Hard-blocks the Docker socket, core system directories,
- * and any mount at or above project-nomad's own install tree (which would expose its code/data).
+ * True when a host path under the storage root stays inside it once symlinks are resolved. Another
+ * container can write into storage, so `storage/app-a/x -> /` must not let a second app mount `/`.
+ * Checked through the admin's own view of storage. A path that does not exist yet is judged by its
+ * nearest existing ancestor, since Docker creates the rest as plain directories.
+ */
+function staysInsideStorage(host: string, storageRoot: string, storageView: string): boolean {
+  let viewRoot: string
+  try {
+    viewRoot = realpathSync(storageView)
+  } catch {
+    return true // not running inside the admin container: nothing to resolve
+  }
+  let local = join(viewRoot, relative(storageRoot, host))
+  while (local !== viewRoot) {
+    // Anything present that does not resolve (e.g. a link to a host-only path) counts as escaping.
+    if (lstatSync(local, { throwIfNoEntry: false })) {
+      try {
+        return isWithin(realpathSync(local), viewRoot)
+      } catch {
+        return false
+      }
+    }
+    local = dirname(local)
+  }
+  return true
+}
+
+/**
+ * Host paths of NOMAD's own compose files and database folders, read from Docker because users who
+ * run their own compose file put them anywhere. The whole install directory is deliberately not
+ * included: for a compose file in /home/me, that would block /home/me/media.
+ */
+export function getProtectedHostPaths(
+  admin: ContainerInfo | undefined,
+  containers: ContainerInfo[]
+): string[] {
+  const project = admin?.Labels?.['com.docker.compose.project']
+  if (!admin || !project) return []
+
+  const composeFiles = admin.Labels['com.docker.compose.project.config_files']?.split(',') ?? []
+  const databaseDirs = containers
+    .filter((c) => c.Labels?.['com.docker.compose.project'] === project)
+    .flatMap((c) => c.Mounts ?? [])
+    .filter((m) => m.Type === 'bind' && DATABASE_MOUNT_DESTINATIONS.includes(m.Destination))
+    .map((m) => m.Source)
+
+  return [...composeFiles, ...databaseDirs]
+    .filter((p) => p.startsWith('/'))
+    .map(normalizeHostPath)
+}
+
+/**
+ * Evaluate user-supplied bind mounts. Hard-blocks the Docker socket, core system directories and
+ * their parents, storage paths that escape through a symlink, any mount at or above project-nomad's
+ * own install tree (which would expose its code/data), and any mount overlapping `protectedPaths`
+ * (see getProtectedHostPaths).
  * Warns on any host path outside the managed storage root.
  */
 export function evaluateBindMounts(
-  volumes: { host_path: string; container_path: string }[]
+  volumes: { host_path: string; container_path: string }[],
+  protectedPaths: string[] = [],
+  storageView: string = ADMIN_STORAGE_VIEW
 ): GuardEvaluation {
   const blocked: string[] = []
   const warnings: string[] = []
@@ -83,22 +167,38 @@ export function evaluateBindMounts(
       continue
     }
 
-    // Core system directories.
-    if (host === '/' || SYSTEM_BLOCK_PREFIXES.some((p) => isWithin(host, p))) {
+    // Core system directories, and parents that would expose them (`/var` contains `/var/lib/docker`).
+    // Storage is exempt: Docker Desktop puts it under /run/desktop/mnt/host.
+    const inStorage = isWithin(host, storageRoot)
+    if (
+      host === '/' ||
+      (!inStorage && SYSTEM_BLOCK_PREFIXES.some((p) => isWithin(host, p) || isWithin(p, host)))
+    ) {
       blocked.push(`Mounting system directory "${hostPath}" is not allowed.`)
       continue
     }
 
-    // At or above project-nomad's own install tree (covers `/`, `/opt`, `/opt/project-nomad`).
-    if (host === installRoot || isWithin(installRoot, host)) {
+    // At or above project-nomad's own install tree (covers `/`, `/opt`, `/opt/project-nomad`), or
+    // overlapping its compose files or database folders.
+    if (
+      isWithin(installRoot, host) ||
+      protectedPaths.some((p) => isWithin(host, p) || isWithin(p, host))
+    ) {
       blocked.push(
         `Mounting "${hostPath}" would expose project-nomad's own files and is not allowed.`
       )
       continue
     }
 
+    if (inStorage && !staysInsideStorage(host, storageRoot, storageView)) {
+      blocked.push(
+        `Volume "${hostPath}" leads outside the storage folder through a symbolic link and is not allowed.`
+      )
+      continue
+    }
+
     // Anything outside the managed storage root is allowed but flagged.
-    if (!isWithin(host, storageRoot)) {
+    if (!inStorage) {
       warnings.push(
         `Volume "${hostPath}" is outside the managed storage root (${storageRoot}). Make sure you trust this image with access to that path.`
       )
@@ -153,8 +253,9 @@ export function evaluateImageReference(image: string): GuardEvaluation {
 export function evaluateCustomApp(input: {
   image?: string
   volumes?: { host_path: string; container_path: string }[]
+  protectedPaths?: string[]
 }): GuardEvaluation {
-  const bind = evaluateBindMounts(input.volumes ?? [])
+  const bind = evaluateBindMounts(input.volumes ?? [], input.protectedPaths)
   const img = input.image ? evaluateImageReference(input.image) : { blocked: [], warnings: [] }
   return {
     blocked: [...bind.blocked, ...img.blocked],

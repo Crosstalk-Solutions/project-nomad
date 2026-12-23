@@ -111,6 +111,10 @@ COPY README.md /app/README.md
 # (see DockerService._runPreinstallActions__CalibreWeb)
 COPY install/calibre-empty-library/metadata.db /app/assets/calibre/metadata.db
 
+# Information Library dark mode, copied into storage/zim on startup
+# (see KiwixMigrationProvider and constants/kiwix.ts)
+COPY install/kiwix-theme /app/assets/kiwix-theme
+
 # Copy entrypoint script and ensure it's executable
 COPY install/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh

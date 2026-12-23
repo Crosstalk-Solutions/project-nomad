@@ -137,7 +137,7 @@ export class RunDownloadJob {
           })
           lastKnownProgress = { downloadedBytes: progress.downloadedBytes, totalBytes: progress.totalBytes }
         },
-        async onComplete(url) {
+        async onComplete(url, _path, { alreadyComplete }) {
           // The previous file recorded for this resource (if any). Hoisted out of
           // the metadata block below so the ZIM branch can decide whether this
           // download is a content UPDATE (replacing a prior file) vs a fresh
@@ -262,7 +262,7 @@ export class RunDownloadJob {
                     const outcome = await ragService.reconcileReplacedContentFile({
                       oldFilePath: oldFilePath!,
                       newFilePath: filepath,
-                      fileName: url.split('/').pop() || '',
+                      fileName: basename(filepath),
                     })
                     console.log(
                       `[RunDownloadJob] KB reconciliation for replaced ${filepath}: ${outcome}`
@@ -300,10 +300,12 @@ export class RunDownloadJob {
                         error
                       )
                     }
-                  } else {
+                  } else if (!alreadyComplete) {
+                    // An alreadyComplete file may already be mid-index from its first finish, and a
+                    // second dispatch would start a duplicate chain. If it never got indexed, Sync recovers it.
                     try {
                       await EmbedFileJob.dispatch({
-                        fileName: url.split('/').pop() || '',
+                        fileName: basename(filepath),
                         filePath: filepath,
                       })
                     } catch (error) {

@@ -58,7 +58,9 @@ export default class SystemController {
     }
 
     async getServices({ }: HttpContext) {
-        return await this.systemService.getServices({ installedOnly: true });
+        return await this.systemService.withExternalStatus(
+            await this.systemService.getServices({ installedOnly: true })
+        );
     }
 
     async installService({ request, response }: HttpContext) {
@@ -360,7 +362,11 @@ export default class SystemController {
         const portConflicts = payload.exclude_service
             ? conflicts.filter((c) => c.usedBy !== payload.exclude_service)
             : conflicts
-        const guard = evaluateCustomApp({ image: payload.image, volumes: payload.volumes })
+        const guard = evaluateCustomApp({
+            image: payload.image,
+            volumes: payload.volumes,
+            protectedPaths: await this.dockerService.getProtectedHostPaths(),
+        })
         return response.send({
             portConflicts,
             resourceWarnings: [...resourceWarnings, ...guard.warnings],
@@ -400,7 +406,11 @@ export default class SystemController {
 
         // Security guardrails: hard-block dangerous bind mounts / malformed images regardless of
         // force; surface overridable warnings (risky paths, untrusted/moving-tag images) unless forced.
-        const guard = evaluateCustomApp({ image: payload.image, volumes: payload.volumes })
+        const guard = evaluateCustomApp({
+            image: payload.image,
+            volumes: payload.volumes,
+            protectedPaths: await this.dockerService.getProtectedHostPaths(),
+        })
         if (guard.blocked.length) {
             return response.status(422).send({
                 success: false,
@@ -743,7 +753,11 @@ export default class SystemController {
         }
 
         // Security guardrails (same posture as create).
-        const guard = evaluateCustomApp({ image: payload.image, volumes: payload.volumes })
+        const guard = evaluateCustomApp({
+            image: payload.image,
+            volumes: payload.volumes,
+            protectedPaths: await this.dockerService.getProtectedHostPaths(),
+        })
         if (guard.blocked.length) {
             return response.status(422).send({ success: false, message: guard.blocked.join(' '), blocked: guard.blocked })
         }

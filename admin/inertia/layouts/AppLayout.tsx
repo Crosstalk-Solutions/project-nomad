@@ -21,7 +21,7 @@ export default function AppLayout({
   compact?: boolean
 }) {
   const [isChatOpen, setIsChatOpen] = useState(false)
-  const aiAssistantInstalled = useServiceInstalledStatus(SERVICE_NAMES.OLLAMA)
+  const { isRunning: aiAssistantRunning } = useServiceInstalledStatus(SERVICE_NAMES.OLLAMA)
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -67,7 +67,8 @@ export default function AppLayout({
       <div className="flex-1 w-full bg-desert">{children}</div>
       <Footer />
 
-      {aiAssistantInstalled && (
+      {/* Keep an open chat mounted if a status refetch briefly reports the assistant down. */}
+      {(aiAssistantRunning || isChatOpen) && (
         <>
           <ChatButton onClick={() => setIsChatOpen(true)} />
           <ChatModal open={isChatOpen} onClose={() => setIsChatOpen(false)} />

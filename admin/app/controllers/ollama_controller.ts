@@ -13,6 +13,7 @@ import { inject } from '@adonisjs/core'
 import type { HttpContext } from '@adonisjs/core/http'
 import { SERVICE_NAMES } from '../../constants/service_names.js'
 import { DEFAULT_KEEP_ALIVE } from '../../constants/ollama.js'
+import { probeRemoteEndpoint } from '../utils/remote_endpoint.js'
 import { resolveResponseStyle } from '../utils/response_style.js'
 import { resolveSamplerProfile } from '../utils/sampler.js'
 import type { PipelineTrace } from '../../types/rag.js'
@@ -397,9 +398,7 @@ export default class OllamaController {
       return { configured: false, connected: false }
     }
     try {
-      const testResponse = await fetch(`${remoteUrl.replace(/\/$/, '')}/v1/models`, {
-        signal: AbortSignal.timeout(3000),
-      })
+      const testResponse = await probeRemoteEndpoint(remoteUrl, 3000)
       return { configured: true, connected: testResponse.ok }
     } catch {
       return { configured: true, connected: false }
@@ -419,6 +418,7 @@ export default class OllamaController {
     // the service marked installed. Otherwise fall back to uninstalled.
     if (!remoteUrl || remoteUrl.trim() === '') {
       await KVStore.clearValue('ai.remoteOllamaUrl')
+      await KVStore.clearValue('ai.manageRemoteModels')
       const hasLocalContainer = await this._startLocalOllamaContainerIfExists()
       ollamaService.installed = hasLocalContainer
       ollamaService.installation_status = 'idle'
@@ -440,11 +440,8 @@ export default class OllamaController {
       })
     }
 
-    // Test connectivity via OpenAI-compatible /v1/models endpoint (works with Ollama, LM Studio, llama.cpp, etc.)
     try {
-      const testResponse = await fetch(`${remoteUrl.replace(/\/$/, '')}/v1/models`, {
-        signal: AbortSignal.timeout(5000),
-      })
+      const testResponse = await probeRemoteEndpoint(remoteUrl, 5000)
       if (!testResponse.ok) {
         return response.status(400).send({
           success: false,
@@ -460,6 +457,8 @@ export default class OllamaController {
 
     // Save remote URL and mark service as installed
     await KVStore.setValue('ai.remoteOllamaUrl', remoteUrl.trim())
+    // #1699: consent to manage models was given for the old server, not this one
+    await KVStore.clearValue('ai.manageRemoteModels')
     ollamaService.installed = true
     ollamaService.installation_status = 'idle'
     await ollamaService.save()
@@ -472,14 +471,14 @@ export default class OllamaController {
     const qdrantService = await Service.query().where('service_name', SERVICE_NAMES.QDRANT).first()
     if (qdrantService && !qdrantService.installed) {
       this.dockerService.createContainerPreflight(SERVICE_NAMES.QDRANT).catch((error) => {
-        logger.error('[OllamaController] Failed to start Qdrant preflight:', error)
+        logger.error({ err: error }, '[OllamaController] Failed to start Qdrant preflight')
       })
     }
 
     // Mirror post-install side effects: disable suggestions, trigger docs discovery
     await KVStore.setValue('chat.suggestionsEnabled', false)
     this.ragService.discoverNomadDocs().catch((error) => {
-      logger.error('[OllamaController] Failed to discover Nomad docs:', error)
+      logger.error({ err: error }, '[OllamaController] Failed to discover Nomad docs')
     })
 
     return { success: true, message: 'Remote Ollama configured.' }
@@ -531,11 +530,7 @@ export default class OllamaController {
 
   async deleteModel({ request }: HttpContext) {
     const reqData = await request.validateUsing(modelNameSchema)
-    await this.ollamaService.deleteModel(reqData.model)
-    return {
-      success: true,
-      message: `Model deleted: ${reqData.model}`,
-    }
+    return await this.ollamaService.deleteModel(reqData.model)
   }
 
   async dispatchModelDownload({ request }: HttpContext) {

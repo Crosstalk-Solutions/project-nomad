@@ -23,6 +23,7 @@ import {
   isExportDateNewer,
 } from '../../util/drug_labels.js'
 import KVStore from '#models/kv_store'
+import { nameSearchOrderBy, toPrefixBooleanQuery } from '../../util/drug_search.js'
 import { parseCompareIds, MAX_COMPARE } from '../../util/compare_ids.js'
 import type {
   DrugSearchResult,
@@ -57,7 +58,10 @@ export class DrugReferenceService {
    * Strategy (both scopes):
    *   1. FULLTEXT path: MATCH(cols) AGAINST(? IN NATURAL LANGUAGE MODE)
    *      — relevance-ranked, requires >= 3 chars (innodb_ft_min_token_size = 3).
-   *   2. LIKE fallback: query < 3 chars OR FULLTEXT throws → LIKE '%term%'.
+   *      The name scope also matches word prefixes ("amox" → amoxicillin); see
+   *      searchFulltext.
+   *   2. LIKE fallback: query < 3 chars, OR (name scope) no word of 3+ chars to
+   *      build a BOOLEAN MODE query from, OR FULLTEXT throws → LIKE '%term%'.
    *   3. Both paths apply the optional product_type filter and GROUP BY collapse.
    */
   async search(
@@ -74,7 +78,10 @@ export class DrugReferenceService {
     const limit = options.limit ?? 50
     const offset = options.offset ?? 0
     const scope = options.scope ?? 'name'
-    const normalized = normalizeDrugName(query, null) ?? query.trim()
+    // null when the query has no letters or digits; the raw text is then only
+    // ever used by the LIKE paths, never as a BOOLEAN MODE query.
+    const nameNormalized = normalizeDrugName(query, null)
+    const normalized = nameNormalized ?? query.trim()
 
     if (!normalized || normalized.length === 0) return []
 
@@ -95,10 +102,14 @@ export class DrugReferenceService {
       return await this.searchIndicationLike(normalized, options.productType, limit, offset)
     }
 
-    if (!useLike) {
+    // Name-scope FULLTEXT runs in BOOLEAN MODE, so it only takes a query built
+    // from normalized tokens. No such query (raw input, or no word of 3+ chars)
+    // goes to LIKE instead.
+    const prefixQuery = nameNormalized ? toPrefixBooleanQuery(nameNormalized) : null
+    if (!useLike && prefixQuery) {
       // FULLTEXT path
       try {
-        return await this.searchFulltext(normalized, options, limit, offset)
+        return await this.searchFulltext(normalized, prefixQuery, options, limit, offset)
       } catch (err) {
         logger.warn(
           `[DrugReferenceService] FULLTEXT search failed, falling back to LIKE: ${
@@ -112,8 +123,20 @@ export class DrugReferenceService {
     return await this.searchLike(normalized, options, limit, offset)
   }
 
+  /**
+   * Name-scope FULLTEXT search that also matches word prefixes, so a partial or
+   * half-remembered name finds the drug ("amox" → amoxicillin, "lisino" →
+   * lisinopril). Natural-language mode only matches whole words.
+   *
+   * The WHERE clause is one BOOLEAN MODE match of every word both whole and as a
+   * prefix (see toPrefixBooleanQuery) — a single indexed MATCH. Ranking is
+   * unchanged for whole-word hits: natural-language relevance first, then
+   * prefix-only hits by their boolean relevance. (OR-ing two MATCH() calls in
+   * WHERE instead defeats the FULLTEXT index: ~10-50s on 265k labels.)
+   */
   private async searchFulltext(
     normalized: string,
+    prefixQuery: string,
     opts: { productType?: string; route?: string; sort?: 'relevance' | 'name' },
     limit: number,
     offset: number
@@ -127,11 +150,12 @@ export class DrugReferenceService {
         MIN(route) AS route,
         MIN(product_type) AS product_type,
         COUNT(*) AS labelCount,
-        MAX(MATCH(searchable_name) AGAINST(? IN NATURAL LANGUAGE MODE)) AS relevance
+        MAX(MATCH(searchable_name) AGAINST(? IN NATURAL LANGUAGE MODE)) AS relevance,
+        MAX(MATCH(searchable_name) AGAINST(? IN BOOLEAN MODE)) AS prefix_relevance
       FROM drug_labels
-      WHERE MATCH(searchable_name) AGAINST(? IN NATURAL LANGUAGE MODE)
+      WHERE MATCH(searchable_name) AGAINST(? IN BOOLEAN MODE)
     `
-    const bindings: unknown[] = [normalized, normalized]
+    const bindings: unknown[] = [normalized, prefixQuery, prefixQuery]
 
     if (opts.productType) {
       sql += ' AND product_type = ?'
@@ -145,7 +169,7 @@ export class DrugReferenceService {
 
     sql += `
       GROUP BY brand_name, generic_name
-      ORDER BY ${opts.sort === 'name' ? 'COALESCE(brand_name, generic_name) ASC' : 'relevance DESC'}
+      ORDER BY ${nameSearchOrderBy(opts.sort)}
       LIMIT ? OFFSET ?
     `
     bindings.push(limit, offset)
@@ -186,7 +210,7 @@ export class DrugReferenceService {
 
     sql += `
       GROUP BY brand_name, generic_name
-      ORDER BY brand_name ASC
+      ORDER BY brand_name ASC, MIN(id) ASC
       LIMIT ? OFFSET ?
     `
     bindings.push(limit, offset)
@@ -456,17 +480,7 @@ export class DrugReferenceService {
     }
 
     // Don't stack on top of an in-flight download/ingest.
-    const [dlJob, ingJob] = await Promise.all([
-      DownloadDrugDataJob.getJob(),
-      IngestDrugDataJob.getJob(),
-    ])
-    const activeStates = ['active', 'waiting', 'delayed']
-    const dlState = dlJob ? await dlJob.getState() : undefined
-    const ingState = ingJob ? await ingJob.getState() : undefined
-    if (
-      (dlState && activeStates.includes(dlState)) ||
-      (ingState && activeStates.includes(ingState))
-    ) {
+    if (await this.isJobInFlight()) {
       return { started: false, reason: 'job-in-flight' }
     }
 

@@ -30,11 +30,20 @@ export default function LegalPage() {
             </p>
           </section>
 
+          {/* Trademark */}
+          <section className="mb-10">
+            <h2 className="text-2xl font-semibold mb-4">Trademark</h2>
+            <p className="text-text-primary">
+              Project NOMAD&reg; is a registered trademark of Crosstalk Solutions, LLC. The Apache
+              License does not grant permission to use the Project NOMAD name or logo.
+            </p>
+          </section>
+
           {/* Third-Party Software */}
           <section className="mb-10">
             <h2 className="text-2xl font-semibold mb-4">Third-Party Software Attribution</h2>
             <p className="text-text-primary mb-4">
-              Project NOMAD&trade; integrates the following open source projects. We are grateful to
+              Project NOMAD&reg; integrates the following open source projects. We are grateful to
               their developers and communities:
             </p>
             <ul className="space-y-3 text-text-primary">

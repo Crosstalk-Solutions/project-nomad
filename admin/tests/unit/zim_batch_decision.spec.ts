@@ -1,7 +1,7 @@
 import * as assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { hasMoreArticleBatches } from '../../app/utils/zim_batch_decision.js'
+import { hasMoreArticleBatches, zimBatchEmbedFailed } from '../../app/utils/zim_batch_decision.js'
 
 const BATCH = 50
 
@@ -52,4 +52,25 @@ test('continues through a full batch that produced almost no text', () => {
 test('walks a zero-text archive to the end instead of stopping at batch one', () => {
   assert.equal(hasMoreArticleBatches({ articlesProcessed: BATCH, batchSize: BATCH }), true)
   assert.equal(hasMoreArticleBatches({ articlesProcessed: 42, batchSize: BATCH }), false)
+})
+
+/**
+ * Regression (#1683): with a remote OpenAI-compatible host that didn't serve the
+ * embedding model, every chunk of every batch failed, yet each batch was counted
+ * as "embedded 0 chunks" and the job walked a 19M-entry archive storing nothing,
+ * then marked 59 other archives `indexed` with 0 chunks.
+ */
+test('a batch where every chunk failed to embed is a failure', () => {
+  assert.equal(zimBatchEmbedFailed({ chunksAttempted: 117, chunksFailed: 117 }), true)
+  assert.equal(zimBatchEmbedFailed({ chunksAttempted: 1, chunksFailed: 1 }), true)
+})
+
+test('a batch with some chunks stored is not a failure', () => {
+  assert.equal(zimBatchEmbedFailed({ chunksAttempted: 117, chunksFailed: 8 }), false)
+  assert.equal(zimBatchEmbedFailed({ chunksAttempted: 117, chunksFailed: 116 }), false)
+  assert.equal(zimBatchEmbedFailed({ chunksAttempted: 117, chunksFailed: 0 }), false)
+})
+
+test('a batch that extracted no text is not a failure', () => {
+  assert.equal(zimBatchEmbedFailed({ chunksAttempted: 0, chunksFailed: 0 }), false)
 })

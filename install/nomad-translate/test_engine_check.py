@@ -7,9 +7,16 @@ Pure functions only, no Bergamot and no network, so this runs anywhere:
 
 The failing case is #1512: on a Celeron N5105 (no AVX) `import bergamot` dies
 with SIGILL, exit code 132 from a shell, -4 from subprocess.
+
+The import_bergamot checks (#1673) use stand-ins for `requests` and `bergamot`
+that do what bergamot 0.4.5 does at import time: download a model index with
+`requests.get(url).text` and parse it. The stand-in `requests.get` raises, so
+any request made during the import fails the check.
 """
 
+import os
 import signal
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -93,6 +100,47 @@ check(
 )
 
 Path(n5105_path).unlink()
+
+
+FAKE_REQUESTS = """
+def get(url, *args, **kwargs):
+    raise OSError(f"the import made a request: {url}")
+"""
+
+FAKE_BERGAMOT = """
+import json
+import requests
+
+INDEX = json.loads(requests.get("https://translatelocally.com/models.json").text)
+"""
+
+fakes = Path(tempfile.mkdtemp())
+(fakes / "requests").mkdir()
+(fakes / "requests" / "__init__.py").write_text(FAKE_REQUESTS)
+(fakes / "bergamot").mkdir()
+(fakes / "bergamot" / "__init__.py").write_text(FAKE_BERGAMOT)
+sys.path.insert(0, str(fakes))
+
+import requests  # noqa: E402  (the stand-in above)
+
+real_get = requests.get
+
+try:
+    index = engine_check.import_bergamot().INDEX
+except Exception as exc:  # a request was made, or the import failed
+    index = f"import failed: {exc!r}"
+
+check("import_bergamot: empty index, no request", index, {"models": []})
+check("import_bergamot: restores requests.get", requests.get is real_get, True)
+
+probe = subprocess.run(
+    engine_check.PROBE,
+    capture_output=True,
+    text=True,
+    timeout=60,
+    env={**os.environ, "PYTHONPATH": str(fakes)},
+)
+check("PROBE: loads with no request", (probe.returncode, probe.stderr), (0, ""))
 
 if failures:
     print(f"FAIL: {len(failures)} of the checks above did not hold\n")

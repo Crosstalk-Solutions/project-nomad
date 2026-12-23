@@ -223,3 +223,49 @@ body {
 .themed-scrollbar:focus::-webkit-scrollbar-thumb:hover {
   background-color: var(--color-text-muted);
 }
+
+/* Falls via `translate` so the shake's `transform` can run on the same element. */
+@keyframes snowfall {
+  to {
+    translate: 0 calc(100vh + 3rem);
+  }
+}
+
+@keyframes snowshake {
+  from {
+    transform: translateX(-8px) rotate(-25deg);
+  }
+  to {
+    transform: translateX(8px) rotate(25deg);
+  }
+}
+
+@keyframes cross-screen {
+  from {
+    translate: -100% 0;
+  }
+  to {
+    translate: 100vw 0;
+  }
+}
+
+@keyframes sleigh-bob {
+  from {
+    transform: translateY(-12px) rotate(-3deg);
+  }
+  to {
+    transform: translateY(12px) rotate(3deg);
+  }
+}
+
+@keyframes hop {
+  0%,
+  100% {
+    transform: translateY(0);
+    animation-timing-function: ease-out;
+  }
+  50% {
+    transform: translateY(-70px);
+    animation-timing-function: ease-in;
+  }
+}

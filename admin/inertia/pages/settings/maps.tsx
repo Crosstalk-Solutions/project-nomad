@@ -63,25 +63,28 @@ export default function MapsManager(props: {
 
   const setupWorldBasemap = useMutation({
     mutationFn: () => api.setupWorldBasemap(),
-    onSuccess: () => {
+    // catchInternal resolves undefined on failure instead of throwing, so onError never fires
+    onSuccess: (res) => {
+      if (!res) {
+        addNotification({
+          type: 'error',
+          message:
+            'Could not download the base map. Please connect this NOMAD to the internet and try again.',
+        })
+        return
+      }
       addNotification({
         type: 'success',
         message: 'Base map downloaded successfully.',
       })
       router.reload({ only: ['maps'] })
     },
-    onError: () => {
-      addNotification({
-        type: 'error',
-        message:
-          'Could not download the base map. Please connect this NOMAD to the internet and try again.',
-      })
-    },
   })
 
   const downloadGlobalMap = useMutation({
     mutationFn: () => api.downloadGlobalMap(),
-    onSuccess: () => {
+    onSuccess: (res) => {
+      if (!res) return // failed; api already showed an error
       invalidateDownloads()
       addNotification({
         type: 'success',
@@ -127,7 +130,8 @@ export default function MapsManager(props: {
 
   async function downloadCollection(record: CollectionWithStatus) {
     try {
-      await api.downloadMapCollection(record.slug)
+      const res = await api.downloadMapCollection(record.slug)
+      if (!res) return // failed; api already showed an error
       invalidateDownloads()
       addNotification({
         type: 'success',
@@ -140,7 +144,8 @@ export default function MapsManager(props: {
 
   async function downloadCustomFile(url: string) {
     try {
-      await api.downloadRemoteMapRegion(url)
+      const res = await api.downloadRemoteMapRegion(url)
+      if (!res) return // failed; api already showed an error
       invalidateDownloads()
       addNotification({
         type: 'success',

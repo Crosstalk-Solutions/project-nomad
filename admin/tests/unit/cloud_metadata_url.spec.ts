@@ -35,6 +35,22 @@ test('blocks fully-expanded IPv4-mapped IPv6 form of IMDS', () => {
   expectBlocked('http://[0:0:0:0:0:ffff:a9fe:a9fe]/')
 })
 
+test('blocks IPv6 transition addresses that can embed the IMDS IPv4', () => {
+  for (const host of [
+    '64:ff9b::a9fe:a9fe', // NAT64
+    '64:ff9b:1::a9fe:a9fe', // NAT64 local-use prefix
+    '2002:a9fe:a9fe::', // 6to4
+    '2001:0:1:2:3:4:5601:5601', // Teredo
+  ]) {
+    assert.throws(() => assertNotCloudMetadataUrl(`http://[${host}]/`), /IPv6 transition address/)
+  }
+})
+
+test('allows ordinary IPv6 literals', () => {
+  expectAllowed('http://[2606:4700:4700::1111]/')
+  expectAllowed('http://[fd12:3456::10]:11434/')
+})
+
 test('blocks non-http(s) schemes', () => {
   expectBlocked('file:///etc/passwd')
   expectBlocked('gopher://169.254.169.254/')

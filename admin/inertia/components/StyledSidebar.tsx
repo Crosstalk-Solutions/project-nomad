@@ -7,6 +7,7 @@ import { UsePageProps } from '../../types/system'
 import { IconMenu2, IconX } from '@tabler/icons-react'
 import ThemeToggle from '~/components/ThemeToggle'
 import DebugInfoModal from './DebugInfoModal'
+import { SnowButton, Snowfall } from './Snow'
 
 type SidebarItem = {
   name: string
@@ -24,6 +25,8 @@ interface StyledSidebarProps {
 const StyledSidebar: React.FC<StyledSidebarProps> = ({ title, items }) => {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [debugModalOpen, setDebugModalOpen] = useState(false)
+  // Lives here because Sidebar remounts on every render, which would reset it.
+  const [snowing, setSnowing] = useState(false)
   const { appVersion } = usePage().props as unknown as UsePageProps
 
   const currentPath = useMemo(() => {
@@ -87,7 +90,7 @@ const StyledSidebar: React.FC<StyledSidebarProps> = ({ title, items }) => {
           </ul>
         </nav>
         <div className="mb-4 flex flex-col items-center gap-1 text-sm text-text-secondary text-center">
-          <p>Project NOMAD&trade; Command Center v{appVersion}</p>
+          <p>Project NOMAD&reg; Command Center v{appVersion}</p>
           <button
             onClick={() => setDebugModalOpen(true)}
             className="text-gray-500 hover:text-desert-green inline-flex items-center gap-1 cursor-pointer"
@@ -96,6 +99,7 @@ const StyledSidebar: React.FC<StyledSidebarProps> = ({ title, items }) => {
             Debug Info
           </button>
           <ThemeToggle />
+          <SnowButton snowing={snowing} setSnowing={setSnowing} />
         </div>
       </div>
     )
@@ -143,6 +147,7 @@ const StyledSidebar: React.FC<StyledSidebarProps> = ({ title, items }) => {
         <Sidebar />
       </div>
       <DebugInfoModal open={debugModalOpen} onClose={() => setDebugModalOpen(false)} />
+      {snowing && <Snowfall />}
     </>
   )
 }

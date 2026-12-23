@@ -38,11 +38,16 @@ import { invalidateAssistantNameCache } from '../../config/inertia.js'
 import { invalidateMinRelevanceCache } from '../utils/rag_relevance.js'
 import { invalidateResponseStyleCache } from '../utils/response_style.js'
 import { KiwixLibraryService } from '#services/kiwix_library_service'
+import { resolveAiBackend } from '#services/ai_backend_service'
+import { externalProbeTarget, type ExternalProbeTarget } from '../utils/external_status.js'
+import { assertNotCloudMetadataUrl } from '#validators/common'
 
 @inject()
 export class SystemService {
   private static appVersion: string | null = null
   private static diskInfoFile = '/storage/nomad-disk-info.json'
+  /** Short-lived cache of HTTP reachability probes for services with no local container. */
+  private static externalProbeCache = new Map<string, { up: boolean; expiresAt: number }>()
 
   constructor(private dockerService: DockerService) {}
 
@@ -222,11 +227,28 @@ export class SystemService {
       // If we got output but looks like an error, consider it a bad response from nvidia-smi
       return 'BAD_RESPONSE'
     } catch (error) {
-      logger.error('Error getting nvidia-smi info:', error)
+      logger.error({ err: error }, 'Error getting nvidia-smi info')
       if (error instanceof Error && error.message) {
         return { error: error.message }
       }
       return 'UNKNOWN_ERROR'
+    }
+  }
+
+  /**
+   * Whether the local Ollama is holding any model at least partly in VRAM, from
+   * /api/ps. False when nothing is loaded or Ollama can't be reached, so it can
+   * only ever clear a GPU warning, never raise one.
+   */
+  private async _ollamaHasModelInVram(): Promise<boolean> {
+    try {
+      const ollamaUrl = await this.dockerService.getServiceURL(SERVICE_NAMES.OLLAMA)
+      if (!ollamaUrl) return false
+      const response = await axios.get(new URL('/api/ps', ollamaUrl).toString(), { timeout: 3000 })
+      const models = Array.isArray(response.data?.models) ? response.data.models : []
+      return models.some((model: { size_vram?: number | string }) => Number(model.size_vram) > 0)
+    } catch {
+      return false
     }
   }
 
@@ -236,9 +258,12 @@ export class SystemService {
     vram: number
   }> | null> {
     try {
-      // If a remote Ollama URL is configured, use it directly without requiring a local container
-      const remoteOllamaUrl = await KVStore.getValue('ai.remoteOllamaUrl')
-      if (!remoteOllamaUrl) {
+      const backend = await resolveAiBackend()
+      if (!backend) {
+        return null
+      }
+      // A remote server is used directly. NOMAD's own container counts only when it runs a custom image.
+      if (backend.managed) {
         const containers = await this.dockerService.docker.listContainers({ all: false })
         const ollamaContainer = containers.find((c) => c.Names.includes(`/${SERVICE_NAMES.OLLAMA}`))
         if (!ollamaContainer) {
@@ -251,10 +276,7 @@ export class SystemService {
         }
       }
 
-      const ollamaUrl = remoteOllamaUrl || (await this.dockerService.getServiceURL(SERVICE_NAMES.OLLAMA))
-      if (!ollamaUrl) {
-        return null
-      }
+      const ollamaUrl = backend.baseUrl
 
       await axios.get(new URL('/api/tags', ollamaUrl).toString(), { timeout: 3000 })
 
@@ -362,6 +384,57 @@ export class SystemService {
     return toReturn
   }
 
+  /**
+   * Status for rows Docker can't report on (see externalProbeTarget): 'running' when the endpoint
+   * answers, 'unreachable' when it doesn't. Only the Supply Depot and GET /system/services (which
+   * gates the chat button) wait on the probes; getServices() stays Docker-only for every other caller.
+   */
+  async withExternalStatus(services: ServiceSlim[]): Promise<ServiceSlim[]> {
+    const aiBackend = await resolveAiBackend()
+    return Promise.all(
+      services.map(async (service) => {
+        const target = externalProbeTarget(service, aiBackend)
+        if (!target) return service
+        return {
+          ...service,
+          status: (await SystemService._probeExternal(target)) ? 'running' : 'unreachable',
+          is_remote: service.service_name === SERVICE_NAMES.OLLAMA,
+        }
+      })
+    )
+  }
+
+  /** Probes run in parallel with a short timeout and are cached briefly, so a dead host costs one timeout per TTL. */
+  private static async _probeExternal(target: ExternalProbeTarget): Promise<boolean> {
+    const cacheKey = target.urls.join('|')
+    const cached = SystemService.externalProbeCache.get(cacheKey)
+    if (cached && cached.expiresAt > Date.now()) return cached.up
+
+    let up = false
+    for (const url of target.urls) {
+      try {
+        assertNotCloudMetadataUrl(url)
+        const res = await axios.get(url, {
+          timeout: 3000,
+          maxRedirects: target.maxRedirects,
+          validateStatus: () => true,
+          // Only reachability matters; don't buffer large bodies.
+          maxContentLength: 1024 * 1024,
+          responseType: 'text',
+        })
+        if (target.okStatus(res.status)) {
+          up = true
+          break
+        }
+      } catch {
+        // Refused, timed out, DNS failure or a blocked address: try the next URL.
+      }
+    }
+
+    SystemService.externalProbeCache.set(cacheKey, { up, expiresAt: Date.now() + 15_000 })
+    return up
+  }
+
   static getAppVersion(): string {
     try {
       if (this.appVersion) {
@@ -382,7 +455,7 @@ export class SystemService {
       this.appVersion = version
       return version
     } catch (error) {
-      logger.error('Error getting app version:', error)
+      logger.error({ err: error }, 'Error getting app version')
       return '0.0.0'
     }
   }
@@ -416,7 +489,7 @@ export class SystemService {
 
         disk = this.calculateDiskUsage(diskInfo)
       } catch (error) {
-        logger.error('Error reading disk info file:', error)
+        logger.error({ err: error }, 'Error reading disk info file')
       }
 
       // GPU health tracking — detect when host has a GPU runtime but Ollama can't access it.
@@ -615,6 +688,12 @@ export class SystemService {
               } else {
                 gpuHealth.status = 'ollama_not_installed'
               }
+            } else if (await this._ollamaHasModelInVram()) {
+              // No startup line to read (never seen, rotated out and not remembered),
+              // but a model Ollama is holding in VRAM proves the GPU works (#1637).
+              // The VRAM size stays unknown, so no controller is reported from here.
+              gpuHealth.status = 'ok'
+              gpuHealth.ollamaGpuAccessible = true
             } else {
               gpuHealth.status = 'passthrough_failed'
               logger.warn(
@@ -680,7 +759,7 @@ export class SystemService {
         gpuHealth,
       }
     } catch (error) {
-      logger.error('Error getting system info:', error)
+      logger.error({ err: error }, 'Error getting system info')
       return undefined
     }
   }
@@ -745,7 +824,7 @@ export class SystemService {
         latestVersion,
       }
     } catch (error) {
-      logger.error('Error checking latest version:', error)
+      logger.error({ err: error }, 'Error checking latest version')
       return {
         success: false,
         updateAvailable: false,
@@ -776,7 +855,7 @@ export class SystemService {
         message: `Failed to subscribe: ${response.statusText}`,
       }
     } catch (error) {
-      logger.error('Error subscribing to release notes:', error)
+      logger.error({ err: error }, 'Error subscribing to release notes')
       return {
         success: false,
         message: `Failed to subscribe: ${error instanceof Error ? error.message : error}`,
@@ -1016,10 +1095,12 @@ export class SystemService {
         if (service.installed) {
           // If marked as installed but container doesn't exist, mark as not installed
           if (!containerExists) {
-            // Exception: remote Ollama is configured without a local container — don't reset it
-            if (service.service_name === SERVICE_NAMES.OLLAMA) {
-              const remoteUrl = await KVStore.getValue('ai.remoteOllamaUrl')
-              if (remoteUrl) continue
+            // Exception: a remote server provides the AI Assistant without a local container, so keep it installed
+            if (
+              service.service_name === SERVICE_NAMES.OLLAMA &&
+              (await resolveAiBackend())?.managed === false
+            ) {
+              continue
             }
             logger.warn(
               `Service ${service.service_name} is marked as installed but container does not exist. Marking as not installed.`
@@ -1043,7 +1124,7 @@ export class SystemService {
 
       return serviceStatusList
     } catch (error) {
-      logger.error('Error syncing containers with database:', error)
+      logger.error({ err: error }, 'Error syncing containers with database')
       return []
     }
   }

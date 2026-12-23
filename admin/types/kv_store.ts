@@ -48,6 +48,9 @@ export const KV_STORE_SCHEMA = {
   'contentAutoUpdate.windowResetAt':     'string',
   'ui.hasVisitedEasySetup':     'boolean',
   'ui.theme':                   'string',
+  // Shows the "Search all books" bar on the Command Center (#1519). Unset/null means
+  // shown; the bar's X and the Content Manager switch store false to hide it.
+  'ui.librarySearchEnabled':    'boolean',
   // Reverse-proxy / local-DNS override for the Settings sidebar's "Service Logs &
   // Metrics" entry. Dozzle is a management-compose container, not a `services` row,
   // so the per-app `custom_url` column (#991) has nothing to attach to and the link
@@ -57,6 +60,12 @@ export const KV_STORE_SCHEMA = {
   'ai.assistantCustomName':     'string',
   'gpu.type':                   'string',
   'ai.remoteOllamaUrl':         'string',
+  // nomad_ollama's startup `inference compute` log lines, as JSON
+  // ({"key":"<container id>:<StartedAt sec>","lines":"..."}). Kept because Docker
+  // rotates that log and the GPU probe reads them (#1637). Internal; safe to delete.
+  'ai.ollamaStartupCompute':    'string',
+  // A remote Ollama is often shared with other programs: deleting or unloading models there needs this opt-in (#1699)
+  'ai.manageRemoteModels':      'boolean',
   'ai.ollamaFlashAttention':    'boolean',
   'ai.autoThinking':            'boolean',
   // Model used for ancillary AI work (chat titles, chat suggestions) instead of

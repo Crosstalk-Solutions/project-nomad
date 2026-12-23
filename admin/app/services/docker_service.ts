@@ -1,5 +1,6 @@
 import Service from '#models/service'
 import Docker from 'dockerode'
+import { getProtectedHostPaths } from '#services/custom_app_guard'
 import logger from '@adonisjs/core/services/logger'
 import { inject } from '@adonisjs/core'
 import transmit from '@adonisjs/transmit/services/main'
@@ -28,6 +29,9 @@ import { BROADCAST_CHANNELS } from '../../constants/broadcast.js'
 import { KIWIX_LIBRARY_CMD } from '../../constants/kiwix.js'
 import { DEFAULT_OLLAMA_CONTEXT_LENGTH } from '../../constants/ollama.js'
 import { withLogRotation } from '../utils/log_rotation.js'
+import { withKiwixThemeEnv } from '../utils/kiwix_theme.js'
+import { resolveAiBackend } from './ai_backend_service.js'
+import { remoteHost } from '../utils/remote_models.js'
 
 // Written by install_nomad.sh with the host AMD GPU's gfx target.
 const AMD_GFX_MARKER_PATH = '/app/storage/.nomad-amd-gfx'
@@ -233,13 +237,32 @@ export class DockerService {
    * @returns - The URL as a string, or null if it cannot be determined.
    */
   async getServiceURL(serviceName: string): Promise<string | null> {
+    // The AI Assistant may be served by a remote server instead of its container (#1766).
+    if (serviceName === SERVICE_NAMES.OLLAMA) {
+      return (await resolveAiBackend())?.baseUrl ?? null
+    }
+    return this.getLocalServiceURL(serviceName)
+  }
+
+  /**
+   * Why the AI Assistant's container can't be updated or reinstalled right now, or null when it can.
+   * While a server NOMAD doesn't own serves AI there is no image of ours to update, and a reinstall
+   * would start a second Ollama beside it, clashing on port 11434 when that server is on this host (#1714).
+   */
+  private async _remoteAiRefusal(serviceName: string): Promise<string | null> {
+    if (serviceName !== SERVICE_NAMES.OLLAMA) return null
+    const backend = await resolveAiBackend()
+    if (backend?.managed !== false) return null
+    return `The AI Assistant uses the remote AI server (${remoteHost(backend.baseUrl)}). Update Ollama on that server directly, or clear the remote server in AI settings to go back to NOMAD's own.`
+  }
+
+  /**
+   * URL of the service's own container, ignoring any remote override. For the AI Assistant use
+   * resolveAiBackend() instead, unless you need the nomad_ollama container itself.
+   */
+  async getLocalServiceURL(serviceName: string): Promise<string | null> {
     if (!serviceName || serviceName.trim() === '') {
       return null
-    }
-
-    if (serviceName === SERVICE_NAMES.OLLAMA) {
-      const remoteUrl = await KVStore.getValue('ai.remoteOllamaUrl')
-      if (remoteUrl) return remoteUrl
     }
 
     const service = await Service.query()
@@ -367,6 +390,11 @@ export class DockerService {
           success: false,
           message: `Service ${serviceName} not found`,
         }
+      }
+
+      const remoteRefusal = await this._remoteAiRefusal(serviceName)
+      if (remoteRefusal) {
+        return { success: false, message: remoteRefusal }
       }
 
       // Check if installation is already in progress
@@ -543,21 +571,34 @@ export class DockerService {
     return this._resolveHostStorageRoot()
   }
 
+  /** Host paths of NOMAD's compose files and databases, which custom apps must not mount. */
+  async getProtectedHostPaths(): Promise<string[]> {
+    try {
+      const containers = await this.docker.listContainers({ all: true })
+      return getProtectedHostPaths(this._findAdminContainer(containers), containers)
+    } catch (err: any) {
+      logger.warn(`[DockerService] Could not resolve protected host paths: ${err.message}`)
+      return []
+    }
+  }
+
+  private _findAdminContainer(containers: Docker.ContainerInfo[]) {
+    // Prefer the well-known admin container name; fall back to matching this
+    // process's own container by hostname (Docker defaults it to the short id).
+    const hn = os.hostname()
+    return (
+      containers.find((c) => c.Names.includes(`/${DockerService.ADMIN_CONTAINER_NAME}`)) ??
+      containers.find((c) => c.Id.startsWith(hn))
+    )
+  }
+
   private async _resolveHostStorageRoot(): Promise<string> {
     if (this._hostStorageRoot) return this._hostStorageRoot
     const fallback = env.get('NOMAD_STORAGE_PATH', DockerService.DEFAULT_HOST_STORAGE_ROOT)
     try {
       const adminStorageDest = DockerService.ADMIN_STORAGE_DEST
       const containers = await this.docker.listContainers({ all: true })
-      // Prefer the well-known admin container name; fall back to matching this
-      // process's own container by hostname (Docker defaults it to the short id).
-      let adminInfo = containers.find((c) =>
-        c.Names.includes(`/${DockerService.ADMIN_CONTAINER_NAME}`)
-      )
-      if (!adminInfo) {
-        const hn = os.hostname()
-        adminInfo = containers.find((c) => c.Id.startsWith(hn))
-      }
+      const adminInfo = this._findAdminContainer(containers)
       if (!adminInfo) return (this._hostStorageRoot = fallback)
 
       const inspected = await this.docker.getContainer(adminInfo.Id).inspect()
@@ -993,7 +1034,7 @@ export class DockerService {
         const ragService = new (await import('./rag_service.js')).RagService(this, ollamaService)
 
         ragService.discoverNomadDocs().catch((error) => {
-          logger.error('[DockerService] Failed to discover Nomad docs:', error)
+          logger.error({ err: error }, '[DockerService] Failed to discover Nomad docs')
         })
       }
 
@@ -1752,6 +1793,10 @@ export class DockerService {
       if (!service.installed) {
         return { success: false, message: `Service ${serviceName} is not installed` }
       }
+      const remoteRefusal = await this._remoteAiRefusal(serviceName)
+      if (remoteRefusal) {
+        return { success: false, message: remoteRefusal }
+      }
       if (this.activeInstallations.has(serviceName)) {
         return { success: false, message: `Service ${serviceName} already has an operation in progress` }
       }
@@ -1914,6 +1959,12 @@ export class DockerService {
         !finalEnv.some((e: string) => e.startsWith('HBOX_AUTH_API_KEY_PEPPER='))
       ) {
         finalEnv = [...finalEnv, `HBOX_AUTH_API_KEY_PEPPER=${await this._resolveHomeboxPepper()}`]
+      }
+
+      // Give a Kiwix container created before the Information Library dark mode its theme env
+      // on update; the inspect-captured env above would otherwise carry the old env forward.
+      if (serviceName === SERVICE_NAMES.KIWIX) {
+        finalEnv = withKiwixThemeEnv(finalEnv)
       }
 
       const newContainerConfig: any = {

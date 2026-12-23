@@ -29,6 +29,9 @@ import type {
   RunEnvironmentInfo,
 } from '../../types/benchmark.js'
 import KVStore from '#models/kv_store'
+import { remoteModelsProtected, remotePullRefusal } from '../utils/remote_models.js'
+import { resolveAiBackend } from './ai_backend_service.js'
+import type { AiBackend } from '../utils/ai_backend.js'
 import { normalizeArchitecture, deriveOsName } from '../utils/platform_metadata.js'
 import { isUnresolvedGpuModel } from '../utils/gpu_model.js'
 import { getFreeBytes } from '../utils/image_disk_preflight.js'
@@ -39,6 +42,13 @@ import { SERVICE_NAMES } from '../../constants/service_names.js'
 import { BROADCAST_CHANNELS } from '../../constants/broadcast.js'
 import { BenchmarkTelemetrySampler } from './benchmark_telemetry.js'
 import Dockerode from 'dockerode'
+import {
+  BenchmarkCancelledError,
+  decideModelCleanup,
+  describeModelCleanup,
+  type BenchmarkModelState,
+} from '../utils/benchmark_cancel.js'
+import { clearBenchmarkCancel, takeBenchmarkCancel } from '../utils/benchmark_cancel_signal.js'
 
 // HMAC secret for signing submissions to the benchmark repository
 // This provides basic protection against casual API abuse.
@@ -212,6 +222,11 @@ export class BenchmarkService {
   private currentStatus: BenchmarkStatus = 'idle'
   private currentStages: BenchmarkStageDescriptor[] = []
   private telemetry: BenchmarkTelemetrySampler | null = null
+  // Cancellation: aborted when the Redis cancel flag appears (see _startCancelWatch).
+  private abort: AbortController | null = null
+  private cancelPoll: NodeJS.Timeout | null = null
+  // What the AI stage did with the benchmark model, for cleanup after a cancel.
+  private aiModelState: (BenchmarkModelState & { ollamaAPIURL: string }) | null = null
 
   constructor(private dockerService: DockerService) {}
 
@@ -332,12 +347,12 @@ export class BenchmarkService {
     // AI ran on the hardware being submitted, so blocking it is a false
     // positive — see isSelfHostedOllamaUrl for which forms qualify and why a
     // LAN address deliberately does not.
-    const remoteOllamaUrl = await KVStore.getValue('ai.remoteOllamaUrl')
-    if (remoteOllamaUrl && isSelfHostedOllamaUrl(remoteOllamaUrl)) {
+    const backend = await resolveAiBackend()
+    if (backend?.managed === false && isSelfHostedOllamaUrl(backend.baseUrl)) {
       logger.info(
-        `[BenchmarkService] ai.remoteOllamaUrl (${remoteOllamaUrl}) points at this machine; treating the AI result as local for submission purposes`
+        `[BenchmarkService] ai.remoteOllamaUrl (${backend.baseUrl}) points at this machine; treating the AI result as local for submission purposes`
       )
-    } else if (remoteOllamaUrl) {
+    } else if (backend?.managed === false) {
       throw new Error(
         // Name the setting and where it lives. The previous wording told the
         // user to install the AI Assistant, but configuring a remote host
@@ -664,6 +679,8 @@ export class BenchmarkService {
 
     this.currentBenchmarkId = randomUUID()
     this.currentStages = this._buildStageList(type, includeAI)
+    this.aiModelState = null
+    await this._startCancelWatch()
 
     // Start live host-telemetry sampling for the duration of the run. This runs
     // in the orchestration process, not inside the sysbench container, so it
@@ -699,6 +716,7 @@ export class BenchmarkService {
       }
 
       // Run AI benchmark if requested and Ollama is available
+      this._checkCancelled()
       let aiScores: Partial<AIScores> = {}
       if (includeAI && (type === 'full' || type === 'ai')) {
         try {
@@ -712,6 +730,8 @@ export class BenchmarkService {
             })
           }
         } catch (error: any) {
+          // A cancel must end the run, not be treated as "AI skipped".
+          if (this._isCancelled()) throw error
           // For AI-only benchmarks, failing is fatal - don't save useless results with all zeros
           if (type === 'ai') {
             throw new Error(`AI benchmark failed: ${error.message}. Make sure AI Assistant is installed and running.`)
@@ -726,7 +746,9 @@ export class BenchmarkService {
       // AI-only benchmark never pulls the image.
       const sysbenchDigest = systemRaws ? await this._resolveSysbenchDigest() : null
 
-      // Calculate NOMAD scores (v1 legacy + v2 uncapped)
+      // Calculate NOMAD scores (v1 legacy + v2 uncapped). Last point a cancel
+      // can stop the run: past here the result is saved.
+      this._checkCancelled()
       this._updateStatus('calculating_score', 'Calculating NOMAD score...')
       const nomadScore = this._calculateNomadScore(systemScores, aiScores)
 
@@ -799,15 +821,133 @@ export class BenchmarkService {
 
       return result
     } catch (error: any) {
+      if (this._isCancelled()) {
+        const reason = this.abort?.signal.reason
+        const cancelled = reason instanceof BenchmarkCancelledError ? reason : new BenchmarkCancelledError()
+        const note = await this._cleanupAfterCancel(cancelled)
+        this._updateStatus('cancelled', `Benchmark cancelled. Results from this run were not saved. ${note}`.trim())
+        this.currentStatus = 'idle'
+        this.currentBenchmarkId = null
+        throw cancelled
+      }
       this._updateStatus('error', `Benchmark failed: ${error.message}`)
       this.currentStatus = 'idle'
       this.currentBenchmarkId = null
       throw error
     } finally {
+      this._stopCancelWatch()
       this.telemetry?.stop()
       this.telemetry = null
       this.currentStages = []
+      this.aiModelState = null
     }
+  }
+
+  /**
+   * Poll the Redis cancel flag once a second for the length of the run. The flag
+   * is set by POST /api/benchmark/cancel, which can arrive in a different request
+   * (or process) than the one running the benchmark. A stale flag from an earlier
+   * cancel is cleared first so it can't stop this run.
+   */
+  private async _startCancelWatch() {
+    this.abort = new AbortController()
+    await clearBenchmarkCancel().catch((error) =>
+      logger.warn(`[BenchmarkService] Could not clear the benchmark cancel flag: ${error.message}`)
+    )
+    let polling = false
+    this.cancelPoll = setInterval(() => {
+      if (polling || !this.abort || this.abort.signal.aborted) return
+      polling = true
+      takeBenchmarkCancel()
+        .then((choice) => {
+          if (choice && this.abort && !this.abort.signal.aborted) {
+            logger.info(`[BenchmarkService] Cancel requested (model cleanup: ${choice})`)
+            this.abort.abort(new BenchmarkCancelledError(choice))
+          }
+        })
+        .catch(() => {
+          // Redis hiccup: try again on the next tick.
+        })
+        .finally(() => {
+          polling = false
+        })
+    }, 1000)
+  }
+
+  private _stopCancelWatch() {
+    if (this.cancelPoll) clearInterval(this.cancelPoll)
+    this.cancelPoll = null
+    this.abort = null
+  }
+
+  private _isCancelled(): boolean {
+    return !!this.abort?.signal.aborted
+  }
+
+  private _checkCancelled() {
+    if (this._isCancelled()) {
+      throw this.abort!.signal.reason ?? new BenchmarkCancelledError()
+    }
+  }
+
+  /**
+   * Wait for a promise, but stop waiting as soon as the run is cancelled. onCancel
+   * runs first so the underlying work (e.g. a sysbench container) is stopped too.
+   */
+  private _untilCancelled<T>(work: Promise<T>, onCancel?: () => Promise<unknown>): Promise<T> {
+    const signal = this.abort?.signal
+    if (!signal) return work
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        // Settle first: stopping the work (e.g. killing a container) can make
+        // `work` resolve, and the cancel must win that race.
+        reject(signal.reason)
+        work.catch(() => {})
+        Promise.resolve()
+          .then(() => onCancel?.())
+          .catch(() => {})
+      }
+      if (signal.aborted) return onAbort()
+      signal.addEventListener('abort', onAbort, { once: true })
+      work.then(
+        (value) => {
+          signal.removeEventListener('abort', onAbort)
+          resolve(value)
+        },
+        (error) => {
+          signal.removeEventListener('abort', onAbort)
+          reject(error)
+        }
+      )
+    })
+  }
+
+  /**
+   * After a cancel: free the GPU and apply the user's choice for the benchmark
+   * model. Returns a sentence for the "cancelled" message. Never throws.
+   */
+  private async _cleanupAfterCancel(cancelled: BenchmarkCancelledError): Promise<string> {
+    const state = this.aiModelState
+    if (!state) return ''
+    await this._unloadResidentModels(state.ollamaAPIURL)
+    const action = decideModelCleanup(cancelled.choice, state)
+    let deleted = true
+    let deleteFailure: string | undefined
+    if (action === 'delete-model') {
+      // Through OllamaService, so a shared remote AI server keeps its models (#1699).
+      const ollamaService = new (await import('./ollama_service.js')).OllamaService()
+      const result = await ollamaService
+        .deleteModel(AI_BENCHMARK_MODEL)
+        .catch((error) => ({ success: false, message: error instanceof Error ? error.message : String(error) }))
+      deleted = result.success
+      if (deleted) {
+        logger.info(`[BenchmarkService] Deleted ${AI_BENCHMARK_MODEL} after cancel (user choice)`)
+      } else {
+        deleteFailure = result.message
+        logger.warn(`[BenchmarkService] Did not delete ${AI_BENCHMARK_MODEL} after cancel: ${result.message}`)
+      }
+    }
+    return describeModelCleanup(action, cancelled.choice, AI_BENCHMARK_MODEL, state, deleted, deleteFailure)
   }
 
   /**
@@ -825,13 +965,16 @@ export class BenchmarkService {
     await this._ensureSysbenchImage()
 
     // Run CPU benchmarks: single-thread then all-thread.
+    this._checkCancelled()
     this._updateStatus('running_cpu', 'Running CPU benchmark (single-thread)...')
     const cpuSingle = await this._runSysbenchCpu(1)
 
+    this._checkCancelled()
     this._updateStatus('running_cpu', `Running CPU benchmark (${multiThreads}-thread)...`)
     const cpuMulti = await this._runSysbenchCpu(multiThreads)
 
     // Run memory benchmark
+    this._checkCancelled()
     this._updateStatus('running_memory', 'Running memory benchmark...')
     const memoryResult = await this._runSysbenchMemory()
     this._emitPartialResult({
@@ -842,6 +985,7 @@ export class BenchmarkService {
     })
 
     // Run disk benchmarks
+    this._checkCancelled()
     this._updateStatus('running_disk_read', 'Running disk read benchmark...')
     const diskReadResult = await this._runSysbenchDiskRead()
     this._emitPartialResult({
@@ -851,6 +995,7 @@ export class BenchmarkService {
       unit: 'MB/s',
     })
 
+    this._checkCancelled()
     this._updateStatus('running_disk_write', 'Running disk write benchmark...')
     const diskWriteResult = await this._runSysbenchDiskWrite()
     this._emitPartialResult({
@@ -962,9 +1107,12 @@ export class BenchmarkService {
         throw new Error('AI Assistant service location could not be determined. Ensure AI Assistant is installed and running.')
       }
 
-      // Check if Ollama is available
+      // Check if Ollama is available. The model list also tells us whether this run has to
+      // pull the benchmark model, so a cancel never deletes a model the user already had.
+      let installedModels: string[]
       try {
-        await axios.get(`${ollamaAPIURL}/api/tags`, { timeout: 5000 })
+        const tags = await axios.get(`${ollamaAPIURL}/api/tags`, { timeout: 5000 })
+        installedModels = (tags.data?.models ?? []).map((m: { name?: string }) => m.name)
       } catch (error: any) {
         const errorCode = error.code || error.response?.status || 'unknown'
         throw new Error(`Ollama is not running or not accessible (${errorCode}). Ensure AI Assistant is installed and running.`)
@@ -997,9 +1145,29 @@ export class BenchmarkService {
         // GPU overlay is cosmetic; ignore probe failures entirely.
       }
 
-      // Check if the benchmark model is available, pull if not
+      // Check if the benchmark model is available, pull if not.
+      const hadModelBefore = installedModels.includes(AI_BENCHMARK_MODEL)
+      const modelState = { ollamaAPIURL, hadModelBefore, pullCompleted: false }
+      this.aiModelState = modelState
+      this._checkCancelled()
       const ollamaService = new (await import('./ollama_service.js')).OllamaService()
-      const modelResponse = await ollamaService.downloadModel(AI_BENCHMARK_MODEL)
+      let lastPercent = -1
+      // ensureModel refuses the pull on an AI server NOMAD doesn't own (#1699) and passes
+      // the progress callback and the cancel signal through to the pull.
+      const modelResponse = await ollamaService.ensureModel(
+        AI_BENCHMARK_MODEL,
+        hadModelBefore
+          ? undefined
+          : (percent) => {
+              const rounded = Math.floor(percent)
+              if (rounded === lastPercent) return
+              lastPercent = rounded
+              this._updateStatus('running_ai', `Downloading AI benchmark model ${AI_BENCHMARK_MODEL} (${rounded}%)...`)
+            },
+        this.abort?.signal
+      )
+      if (modelResponse.success) modelState.pullCompleted = true
+      this._checkCancelled()
       if (!modelResponse.success) {
         throw new Error(`Model does not exist and failed to download: ${modelResponse.message}`)
       }
@@ -1024,8 +1192,10 @@ export class BenchmarkService {
       // reproducibility guarantee did not actually apply indistinguishable from
       // a clean one after the fact. Matches _unloadResidentModels, the sibling
       // best-effort helper, which already warns on every swallowed error.
+      this._checkCancelled()
       this._updateStatus('running_ai', 'Warming up AI model...')
       await this._runSingleAIInference(ollamaAPIURL).catch((error) => {
+        if (this._isCancelled()) throw error
         logger.warn(
           `[BenchmarkService] AI warm-up failed (${error?.message ?? error}); the first timed run may be cold.`
         )
@@ -1040,6 +1210,7 @@ export class BenchmarkService {
       // inference.
       const runs: { tps: number; ttft: number }[] = []
       for (let i = 0; i < AI_BENCHMARK_RUNS; i++) {
+        this._checkCancelled()
         this._updateStatus('running_ai', `Running AI benchmark (${i + 1}/${AI_BENCHMARK_RUNS})...`)
         runs.push(await this._runSingleAIInference(ollamaAPIURL))
       }
@@ -1060,6 +1231,7 @@ export class BenchmarkService {
         ai_ollama_version: ollamaVersion,
       }
     } catch (error: any) {
+      if (this._isCancelled()) throw error
       throw new Error(`AI benchmark failed: ${error.message}`)
     } finally {
       if (gpuPollTimer) {
@@ -1088,7 +1260,7 @@ export class BenchmarkService {
         stream: false,
         options: { num_predict: AI_BENCHMARK_NUM_PREDICT },
       },
-      { timeout: 120000 }
+      { timeout: 120000, signal: this.abort?.signal }
     )
 
     const endTime = Date.now()
@@ -1115,7 +1287,8 @@ export class BenchmarkService {
   }
 
   /**
-   * Fail fast if the AI model will need downloading and there isn't room for it.
+   * Fail fast if the AI model will need downloading and there isn't room for it, or
+   * the download would be refused because the AI server isn't NOMAD's own (#1699).
    *
    * Only relevant on first run: if the model is already pulled, no download happens
    * and we skip the check. Best-effort throughout — if Ollama isn't reachable or free
@@ -1123,21 +1296,29 @@ export class BenchmarkService {
    * error), because a false "insufficient disk" is worse than letting the pull try.
    */
   private async _preflightModelDiskSpace(): Promise<void> {
-    let ollamaAPIURL: string | null = null
+    let backend: AiBackend | null = null
     try {
-      ollamaAPIURL = await this.dockerService.getServiceURL(SERVICE_NAMES.OLLAMA)
+      backend = await resolveAiBackend()
     } catch {
       return // AI stage will report Ollama problems
     }
-    if (!ollamaAPIURL) return
+    if (!backend) return
 
     // If the model is already present, no download → no disk need.
     try {
-      const tags = await axios.get(`${ollamaAPIURL}/api/tags`, { timeout: 5000 })
+      const tags = await axios.get(`${backend.baseUrl}/api/tags`, { timeout: 5000 })
       const models: string[] = (tags.data?.models ?? []).map((m: { name?: string }) => m.name)
       if (models.includes(AI_BENCHMARK_MODEL)) return
     } catch {
       return // can't reach Ollama; let the AI stage handle it
+    }
+
+    if (!backend.managed) {
+      // Refuse now rather than after the system benchmarks. OllamaService.ensureModel refuses the pull itself too.
+      if (remoteModelsProtected(backend, await KVStore.getValue('ai.manageRemoteModels'))) {
+        throw new Error(remotePullRefusal(AI_BENCHMARK_MODEL, backend.baseUrl))
+      }
+      return // the pull lands on that server's disk, which this host can't measure
     }
 
     // Model not cached → a pull is coming. Require headroom on the root FS.
@@ -1168,6 +1349,11 @@ export class BenchmarkService {
    * optimization must never block the benchmark itself.
    */
   private async _unloadResidentModels(ollamaAPIURL: string): Promise<void> {
+    // #1699: on a shared remote server the loaded models may belong to other programs
+    if (remoteModelsProtected(await resolveAiBackend(), await KVStore.getValue('ai.manageRemoteModels'))) {
+      logger.info('[BenchmarkService] Remote AI server: not evicting models other programs may be using')
+      return
+    }
     try {
       const ps = await axios.get(`${ollamaAPIURL}/api/ps`, { timeout: 5000 })
       const loaded: string[] = (ps.data?.models ?? [])
@@ -1569,9 +1755,12 @@ export class BenchmarkService {
       // Start container
       await container.start()
 
-      // Wait for completion
-      await container.wait()
-      
+      // Wait for completion. On cancel, kill the container instead of waiting
+      // for the step to finish; the catch below force-removes it, which also
+      // deletes sysbench's 1 GB disk-test files (they live inside the container).
+      const running = container
+      await this._untilCancelled(running.wait(), () => running.kill())
+
       // Get logs after container has finished
       const logs = await container.logs({
         stdout: true,
@@ -1601,6 +1790,7 @@ export class BenchmarkService {
           // Ignore removal errors
         }
       }
+      if (this._isCancelled()) throw error
       logger.error(`Sysbench command failed: ${error.message}`)
       throw new Error(`Sysbench command failed: ${error.message}`)
     }
@@ -1698,6 +1888,7 @@ export class BenchmarkService {
           // Ignore removal errors
         }
       }
+      if (this._isCancelled()) throw error
       logger.error(`Sysbench command failed: ${error.message}`)
       throw new Error(`Sysbench command failed: ${error.message}`)
     }
@@ -1770,6 +1961,7 @@ export class BenchmarkService {
       calculating_score: 95,
       completed: 100,
       error: 0,
+      cancelled: 0,
     }
     return progressMap[status] || 0
   }
@@ -1791,6 +1983,7 @@ export class BenchmarkService {
       calculating_score: 'Calculating Score',
       completed: 'Complete',
       error: 'Error',
+      cancelled: 'Cancelled',
     }
     return labelMap[status] || status
   }

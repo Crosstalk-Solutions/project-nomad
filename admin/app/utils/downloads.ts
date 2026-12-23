@@ -9,6 +9,7 @@ import { createWriteStream } from 'fs'
 import { rename } from 'fs/promises'
 import path from 'path'
 import logger from '@adonisjs/core/services/logger'
+import { ssrfSafeRequestOptions } from '../validators/common.js'
 import {
   checkDownloadedSize,
   DOWNLOAD_FREE_SPACE_HEADROOM_BYTES,
@@ -104,6 +105,9 @@ export async function doResumableDownload({
       signal,
       timeout,
       headers,
+      // Every connection and redirect hop is re-checked: a URL that passed the up-front guard
+      // must not be able to redirect (or DNS-rebind) to loopback or cloud metadata
+      ...ssrfSafeRequestOptions,
     })
   } catch (error: any) {
     // A 401/403 from a gated source is not a network problem and the raw axios
@@ -140,9 +144,12 @@ export async function doResumableDownload({
     }
   }
 
-  // If final file already exists at correct size, return early (idempotent)
+  // Already complete: skip the transfer but still run onComplete so the caller can repair its record.
   const finalFileStats = await getFileStatsIfExists(filepath)
   if (finalFileStats && Number(finalFileStats.size) === totalBytes && totalBytes > 0 && !forceNew) {
+    if (onComplete) {
+      await onComplete(url, filepath, { alreadyComplete: true })
+    }
     return filepath
   }
 
@@ -150,7 +157,7 @@ export async function doResumableDownload({
   if (startByte === totalBytes && totalBytes > 0 && !forceNew) {
     await rename(tempPath, filepath)
     if (onComplete) {
-      await onComplete(url, filepath)
+      await onComplete(url, filepath, { alreadyComplete: false })
     }
     return filepath
   }
@@ -201,6 +208,7 @@ export async function doResumableDownload({
       headers,
       signal,
       timeout,
+      ...ssrfSafeRequestOptions,
     })
 
   let response = await fetchStream(headers)
@@ -340,7 +348,7 @@ export async function doResumableDownload({
         })
       }
       if (onComplete) {
-        await onComplete(url, filepath)
+        await onComplete(url, filepath, { alreadyComplete: false })
       }
       resolve(filepath)
     })

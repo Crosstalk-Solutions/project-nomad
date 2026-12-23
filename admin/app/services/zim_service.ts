@@ -43,7 +43,8 @@ import { RagService } from './rag_service.js'
 import { OllamaService } from './ollama_service.js'
 import type { CategoryWithStatus } from '../../types/collections.js'
 import CustomLibrarySource from '#models/custom_library_source'
-import { assertNotPrivateUrl } from '#validators/common'
+import { assertNotPrivateUrl, ssrfSafeRequestOptions } from '#validators/common'
+import { filenameFromUrl, resolveInside } from '../utils/remote_filename.js'
 import { resolveZimDownload } from '../utils/zim_download_resolution.js'
 import { getHostedContentHeaders } from '../utils/hosted_content_auth.js'
 import { KIWIX_CATALOG_BASE_URL } from '../../constants/kiwix.js'
@@ -171,7 +172,7 @@ export class ZimService {
 
         // Strip `.meta4` only when present; direct .zim catalog links must stay intact.
         const download_url = normalizeRemoteZimDownloadUrl(downloadLink['href'])
-        const file_name = download_url.split('/').pop() || `${entry.title}.zim`
+        const file_name = filenameFromUrl(download_url) || `${entry.title}.zim`
         if (existingKeys.has(file_name)) continue
         if (seenIds.has(entry.id)) continue
         seenIds.add(entry.id)
@@ -265,8 +266,10 @@ export class ZimService {
   }
 
   async downloadRemote(url: string, metadata?: { title?: string; summary?: string; author?: string; size_bytes?: number }): Promise<{ filename: string; jobId?: string }> {
-    const parsed = new URL(url)
-    if (!parsed.pathname.endsWith('.zim')) {
+    // Name the file from the decoded pathname only (never ?query/#fragment), and
+    // re-check the extension on that name.
+    const filename = filenameFromUrl(url, '.zim')
+    if (!filename) {
       throw new Error(`Invalid ZIM file URL: ${url}. URL must end with .zim`)
     }
 
@@ -275,13 +278,7 @@ export class ZimService {
       throw new Error('A download for this URL is already in progress')
     }
 
-    // Extract the filename from the URL
-    const filename = url.split('/').pop()
-    if (!filename) {
-      throw new Error('Could not determine filename from URL')
-    }
-
-    const filepath = join(process.cwd(), ZIM_STORAGE_PATH, filename)
+    const filepath = resolveInside(join(process.cwd(), ZIM_STORAGE_PATH), filename)
 
     // Parse resource metadata for the download job
     const parsedFilename = CollectionManifestService.parseZimFilename(filename)
@@ -412,11 +409,11 @@ export class ZimService {
         continue
       }
 
-      const filename = resolved.url.split('/').pop()
+      const filename = filenameFromUrl(resolved.url, '.zim')
       if (!filename) continue
 
       downloadFilenames.push(filename)
-      const filepath = join(process.cwd(), ZIM_STORAGE_PATH, filename)
+      const filepath = resolveInside(join(process.cwd(), ZIM_STORAGE_PATH), filename)
 
       await RunDownloadJob.dispatch({
         url: resolved.url,
@@ -463,7 +460,7 @@ export class ZimService {
     const selection = await this.getWikipediaSelection()
     const selectionStem = selection?.filename ? zimFilenameStem(selection.filename) : null
     const isSelectorWikipedia = (url: string) => {
-      const name = url.split('/').pop() ?? ''
+      const name = filenameFromUrl(url) ?? ''
       return (
         isWikipediaSelectorFile(name, wikipediaOptionUrls) ||
         (!!selectionStem && zimFilenameStem(name) === selectionStem)
@@ -481,12 +478,13 @@ export class ZimService {
     // Update the kiwix library XML after all downloaded ZIM files are in place.
     // This covers all ZIM types including Wikipedia. Rebuilding once from disk
     // avoids repeated XML parse/write cycles and reduces the chance of write races
-    // when multiple download jobs complete concurrently.
+    // when multiple download jobs complete concurrently. Unchanged files keep their
+    // existing entries, so only the new downloads get opened.
     const kiwixLibraryService = new KiwixLibraryService()
     try {
-      await kiwixLibraryService.rebuildFromDisk()
+      await kiwixLibraryService.rebuildFromDisk({ reuseUnchanged: true })
     } catch (err) {
-      logger.error('[ZimService] Failed to rebuild kiwix library from disk:', err)
+      logger.error({ err: err }, '[ZimService] Failed to rebuild kiwix library from disk')
     }
 
     if (restart) {
@@ -528,7 +526,7 @@ export class ZimService {
           await this.dockerService
             .affectContainer(SERVICE_NAMES.KIWIX, 'restart')
             .catch((error) => {
-              logger.error(`[ZimService] Failed to restart KIWIX container:`, error)
+              logger.error({ err: error }, `[ZimService] Failed to restart KIWIX container`)
             })
         }
       }
@@ -541,7 +539,7 @@ export class ZimService {
       // Skip the selector's Wikipedia files (managed separately)
       if (isSelectorWikipedia(url)) continue
 
-      const filename = url.split('/').pop()
+      const filename = filenameFromUrl(url)
       if (!filename) continue
 
       const parsed = CollectionManifestService.parseZimFilename(filename)
@@ -590,7 +588,7 @@ export class ZimService {
               `[ZimService] Removed superseded ${parsed.resource_id} file: ${decision.path}`
             )
           } catch (err) {
-            logger.warn(`[ZimService] Failed to remove superseded file ${decision.path}:`, err)
+            logger.warn({ err: err }, `[ZimService] Failed to remove superseded file ${decision.path}`)
           }
         } else if (decision.reason !== 'first_install' && decision.reason !== 'same_file') {
           logger.info(
@@ -598,7 +596,7 @@ export class ZimService {
           )
         }
       } catch (error) {
-        logger.error(`[ZimService] Failed to create InstalledResource for ${filename}:`, error)
+        logger.error({ err: error }, `[ZimService] Failed to create InstalledResource for ${filename}`)
       }
     }
 
@@ -607,10 +605,10 @@ export class ZimService {
     // while both versions were still on disk.
     if (removedSupersededZim) {
       try {
-        await new KiwixLibraryService().rebuildFromDisk()
+        await new KiwixLibraryService().rebuildFromDisk({ reuseUnchanged: true })
         logger.info('[ZimService] Rebuilt Kiwix library after removing superseded ZIM(s).')
       } catch (err) {
-        logger.error('[ZimService] Failed to rebuild Kiwix library after cleanup:', err)
+        logger.error({ err: err }, '[ZimService] Failed to rebuild Kiwix library after cleanup')
       }
     }
   }
@@ -638,7 +636,7 @@ export class ZimService {
       await this.dockerService
         .affectContainer(SERVICE_NAMES.KIWIX, 'restart')
         .catch((error) => {
-          logger.error('[ZimService] Failed to restart KIWIX container after rescan:', error)
+          logger.error({ err: error }, '[ZimService] Failed to restart KIWIX container after rescan')
         })
     }
 
@@ -651,7 +649,7 @@ export class ZimService {
       const result = await this.rescanLibrary()
       added = result.added
     } catch (err) {
-      logger.error('[ZimService] Failed to rebuild kiwix library after local upload:', err)
+      logger.error({ err: err }, '[ZimService] Failed to rebuild kiwix library after local upload')
     }
 
     const parsed = CollectionManifestService.parseZimFilename(filename)
@@ -671,7 +669,7 @@ export class ZimService {
           }
         )
       } catch (error) {
-        logger.error(`[ZimService] Failed to create InstalledResource for ${filename}:`, error)
+        logger.error({ err: error }, `[ZimService] Failed to create InstalledResource for ${filename}`)
       }
     }
 
@@ -681,7 +679,7 @@ export class ZimService {
       if (manifest) {
         const spec = manifest.spec_data as { options: Array<{ id: string; url: string | null }> }
         const matchedOption = spec.options.find(
-          (opt) => opt.url && opt.url.split('/').pop() === filename
+          (opt) => opt.url && filenameFromUrl(opt.url) === filename
         )
         if (matchedOption && matchedOption.url) {
           const existing = await WikipediaSelection.query().first()
@@ -713,13 +711,13 @@ export class ZimService {
               await this.delete(stale.name)
               logger.info(`[ZimService] Deleted stale Wikipedia file after upload: ${stale.name}`)
             } catch (err) {
-              logger.warn(`[ZimService] Could not delete stale Wikipedia file: ${stale.name}`, err)
+              logger.warn({ err: err }, `[ZimService] Could not delete stale Wikipedia file: ${stale.name}`)
             }
           }
         }
       }
     } catch (error) {
-      logger.error(`[ZimService] Failed to update WikipediaSelection for ${filename}:`, error)
+      logger.error({ err: error }, `[ZimService] Failed to update WikipediaSelection for ${filename}`)
     }
 
     const ollamaUrl = await this.dockerService.getServiceURL('nomad_ollama')
@@ -757,7 +755,7 @@ export class ZimService {
         // written to disk, so there is nothing to backfill and a settled state
         // row means the user has already decided about this file.
       } catch (error) {
-        logger.error(`[ZimService] KB ingest decision failed after local upload:`, error)
+        logger.error({ err: error }, `[ZimService] KB ingest decision failed after local upload`)
       }
     }
 
@@ -800,14 +798,14 @@ export class ZimService {
         const ragService = new RagService(this.dockerService, new OllamaService())
         await ragService.purgeIndexedSource(fullPath)
       } catch (err) {
-        logger.error(`[ZimService] Failed to purge knowledge-base entries for ${fullPath}:`, err)
+        logger.error({ err: err }, `[ZimService] Failed to purge knowledge-base entries for ${fullPath}`)
       }
     }
 
     // Remove from kiwix library XML so --monitorLibrary stops serving the deleted file
     const kiwixLibraryService = new KiwixLibraryService()
     await kiwixLibraryService.removeBook(fileName).catch((err) => {
-      logger.error(`[ZimService] Failed to remove ${fileName} from kiwix library:`, err)
+      logger.error({ err: err }, `[ZimService] Failed to remove ${fileName} from kiwix library`)
     })
 
     // Clean up the InstalledResource row that points at THIS file. Match by path,
@@ -834,7 +832,7 @@ export class ZimService {
         logger.info(`[ZimService] Cleared WikipediaSelection after deleting ${fileName}`)
       }
     } catch (error) {
-      logger.error(`[ZimService] Failed to clear WikipediaSelection after deleting ${fileName}:`, error)
+      logger.error({ err: error }, `[ZimService] Failed to clear WikipediaSelection after deleting ${fileName}`)
     }
   }
 
@@ -852,7 +850,7 @@ export class ZimService {
 
       return validated.options
     } catch (error) {
-      logger.error(`[ZimService] Failed to fetch Wikipedia options:`, error)
+      logger.error({ err: error }, `[ZimService] Failed to fetch Wikipedia options`)
       throw new Error('Failed to fetch Wikipedia options')
     }
   }
@@ -926,7 +924,7 @@ export class ZimService {
       await this.dockerService
         .affectContainer(SERVICE_NAMES.KIWIX, 'restart')
         .catch((error) => {
-          logger.error(`[ZimService] Failed to restart Kiwix after Wikipedia removal:`, error)
+          logger.error({ err: error }, `[ZimService] Failed to restart Kiwix after Wikipedia removal`)
         })
 
       return { success: true, message: 'Wikipedia removed' }
@@ -944,12 +942,12 @@ export class ZimService {
     }
 
     // Extract filename from URL
-    const filename = selectedOption.url.split('/').pop()
+    const filename = filenameFromUrl(selectedOption.url, '.zim')
     if (!filename) {
       throw new Error('Could not determine filename from URL')
     }
 
-    const filepath = join(process.cwd(), ZIM_STORAGE_PATH, filename)
+    const filepath = resolveInside(join(process.cwd(), ZIM_STORAGE_PATH), filename)
 
     // Update or create selection record to show downloading status
     let selection: WikipediaSelection
@@ -1000,7 +998,7 @@ export class ZimService {
   }
 
   async onWikipediaDownloadComplete(url: string, success: boolean): Promise<void> {
-    const filename = url.split('/').pop() || ''
+    const filename = filenameFromUrl(url) || ''
     const selection = await this.getWikipediaSelection()
 
     // Determine which Wikipedia option this file belongs to: same variant stem, so a newer
@@ -1060,7 +1058,7 @@ export class ZimService {
           await this.delete(oldFile)
           logger.info(`[ZimService] Deleted old Wikipedia file: ${oldFile}`)
         } catch (error) {
-          logger.warn(`[ZimService] Could not delete old Wikipedia file: ${oldFile}`, error)
+          logger.warn({ err: error }, `[ZimService] Could not delete old Wikipedia file: ${oldFile}`)
         }
       }
     } else {
@@ -1119,6 +1117,10 @@ export class ZimService {
     const res = await axios.get(normalizedUrl, {
       responseType: 'text',
       timeout: 15000,
+      // Resolved addresses and every redirect hop are re-checked; a listing page
+      // has no business being larger than a few MB.
+      ...ssrfSafeRequestOptions,
+      maxContentLength: 5 * 1024 * 1024,
       headers: {
         'Accept': 'text/html',
       },

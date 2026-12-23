@@ -9,15 +9,53 @@ the next translated page kills it again.
 A signal cannot be caught from Python, so the import is tried once in a child
 process at startup. If the child dies, the proxy keeps forwarding the library
 untranslated and says why, instead of crash-looping.
+
+Importing bergamot 0.4.5 also downloads two model indexes (`bergamot/__init__.py`
+builds its REPOSITORY, whose constructor calls `requests.get` with no timeout
+and no error handling). NOMAD loads its models by path and never reads those
+indexes. With no internet the download raised and the import failed, so
+translation was off on every offline start (#1673), and with internet every
+start called two third-party hosts for nothing. `import_bergamot()` answers
+both downloads with an empty index, so the import never touches the network.
 """
 
 import signal
 import subprocess
 import sys
+from pathlib import Path
+from types import SimpleNamespace
 
-PROBE = [sys.executable, "-c", "import bergamot"]
+PROBE = [
+    sys.executable,
+    "-c",
+    f"import sys; sys.path.insert(0, {str(Path(__file__).resolve().parent)!r}); "
+    "import engine_check; engine_check.import_bergamot()",
+]
+
+# All bergamot reads from a model index response: `.text`, parsed as JSON.
+EMPTY_INDEX = SimpleNamespace(text='{"models": []}')
 
 NO_AVX_REASON = "this CPU lacks the AVX instructions the translation engine needs"
+
+
+def import_bergamot():
+    """Import bergamot, and return it, without its model index downloads.
+
+    While the import runs, `requests.get` answers every call with an empty
+    index, so no request leaves the box, with or without internet.
+    """
+    if "bergamot" in sys.modules:
+        return sys.modules["bergamot"]
+
+    import requests
+
+    real_get = requests.get
+    requests.get = lambda *args, **kwargs: EMPTY_INDEX
+    try:
+        import bergamot
+    finally:
+        requests.get = real_get
+    return bergamot
 
 
 def cpu_flags(cpuinfo: str) -> set[str]:

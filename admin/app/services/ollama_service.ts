@@ -13,13 +13,15 @@ import path from 'node:path'
 import logger from '@adonisjs/core/services/logger'
 import axios from 'axios'
 import { DownloadModelJob } from '#jobs/download_model_job'
-import { SERVICE_NAMES } from '../../constants/service_names.js'
 import transmit from '@adonisjs/transmit/services/main'
 import Fuse, { IFuseOptions } from 'fuse.js'
 import { BROADCAST_CHANNELS } from '../../constants/broadcast.js'
 import env from '#start/env'
 import { NOMAD_API_DEFAULT_BASE_URL } from '../../constants/misc.js'
 import KVStore from '#models/kv_store'
+import { remoteDeleteRefusal, remoteModelsProtected, remotePullRefusal } from '../utils/remote_models.js'
+import { resolveAiBackend } from '#services/ai_backend_service'
+import type { AiBackend } from '../utils/ai_backend.js'
 import type { ModelCapabilities } from '../utils/model_capabilities.js'
 import {
   installedModelsFromOpenAIResponse,
@@ -205,6 +207,7 @@ export class OllamaService {
   private openai: OpenAI | null = null
   private ollama: Ollama | null = null
   private baseUrl: string | null = null
+  private backend: AiBackend | null = null
   private initPromise: Promise<void> | null = null
   private isOllamaNative: boolean | null = null
   private nativeProbe: Promise<boolean> | null = null
@@ -225,22 +228,16 @@ export class OllamaService {
   private async _initialize() {
     if (!this.initPromise) {
       this.initPromise = (async () => {
-        // Check KVStore for a custom base URL (remote Ollama, LM Studio, llama.cpp, etc.)
-        const customUrl = (await KVStore.getValue('ai.remoteOllamaUrl')) as string | null
-        if (customUrl && customUrl.trim()) {
-          this.baseUrl = customUrl.trim().replace(/\/$/, '')
-        } else {
-          // Fall back to the local Ollama container managed by Docker
-          const dockerService = new (await import('./docker_service.js')).DockerService()
-          const ollamaUrl = await dockerService.getServiceURL(SERVICE_NAMES.OLLAMA)
-          if (!ollamaUrl) {
-            throw new Error('Ollama service is not installed or running.')
-          }
-          this.baseUrl = ollamaUrl.trim().replace(/\/$/, '')
+        // A remote server (remote Ollama, LM Studio, llama.cpp, etc.) wins over the local container.
+        const backend = await resolveAiBackend()
+        if (!backend) {
+          throw new Error('Ollama service is not installed or running.')
         }
+        this.backend = backend
+        this.baseUrl = backend.baseUrl
 
         this.openai = new OpenAI({
-          apiKey: 'nomad', // Required by SDK; not validated by Ollama/LM Studio/llama.cpp
+          apiKey: 'ollama', // Required by SDK; standard placeholder accepted by Ollama and keyless OpenAI-compatible backends
           baseURL: `${this.baseUrl}/v1`,
         })
         // Native client for `/api/chat`. Only used when the backend is really Ollama
@@ -306,6 +303,37 @@ export class OllamaService {
     if (!this.openai) {
       await this._initialize()
     }
+  }
+
+  /** The backend this instance talks to, or null when no AI is configured (see resolveAiBackend). */
+  public async getActiveBackend(): Promise<AiBackend | null> {
+    try {
+      await this._ensureDependencies()
+    } catch {
+      return null
+    }
+    return this.backend
+  }
+
+  /**
+   * Make sure `model` is on the backend, pulling it when it isn't. For pulls NOMAD starts by itself
+   * (the embedding model, the benchmark model); a download the user asked for goes through
+   * downloadModel. A server NOMAD doesn't own is left alone unless ai.manageRemoteModels is on (#1699).
+   */
+  public async ensureModel(
+    model: string,
+    progressCallback?: (percent: number, bytes?: { downloadedBytes: number; totalBytes: number }) => void,
+    signal?: AbortSignal
+  ): Promise<{ success: boolean; message: string }> {
+    await this._ensureDependencies()
+    const installed = await this.getModels(true)
+    if (installed.some((m) => m.name === model)) {
+      return { success: true, message: 'Model is already installed.' }
+    }
+    if (remoteModelsProtected(this.backend, await KVStore.getValue('ai.manageRemoteModels'))) {
+      return { success: false, message: remotePullRefusal(model, this.baseUrl!) }
+    }
+    return this.downloadModel(model, progressCallback, signal)
   }
 
   /**
@@ -510,15 +538,24 @@ export class OllamaService {
       logger.info(`[OllamaService] Model "${model}" downloaded successfully.`)
       return { success: true, message: 'Model downloaded successfully.' }
     } catch (error) {
-      // Detect axios cancel (signal-triggered abort). Don't broadcast an error event for
-      // user-initiated cancels — the cancel handler in DownloadService already broadcasts
-      // a cancelled state. Returning retryable: false prevents BullMQ retries.
+      // Detect axios cancel (signal-triggered abort). Broadcast the cancelled state (percent -2)
+      // so an open Models page drops the row: DownloadService also sends one for queued
+      // downloads (the hook just deletes the row, so a duplicate is harmless), but nothing
+      // else does for a pull aborted by a cancelled benchmark. Returning retryable: false
+      // prevents BullMQ retries.
       const isCancelled =
         axios.isCancel(error) ||
         (error as any)?.code === 'ERR_CANCELED' ||
         (error as any)?.name === 'CanceledError'
       if (isCancelled) {
         logger.info(`[OllamaService] Model "${model}" download cancelled by user.`)
+        transmit.broadcast(BROADCAST_CHANNELS.OLLAMA_MODEL_DOWNLOAD, {
+          model,
+          ...(jobId ? { jobId } : {}),
+          percent: -2,
+          status: 'cancelled',
+          timestamp: new Date().toISOString(),
+        })
         return { success: false, message: 'Download cancelled', retryable: false }
       }
 
@@ -975,6 +1012,11 @@ export class OllamaService {
       return { success: false, message: 'AI service is not initialized.' }
     }
 
+    // #1699: on a remote server other programs may use the same models; deleting needs ai.manageRemoteModels.
+    if (remoteModelsProtected(this.backend, await KVStore.getValue('ai.manageRemoteModels'))) {
+      return { success: false, message: remoteDeleteRefusal(modelName, this.baseUrl) }
+    }
+
     try {
       await axios.delete(`${this.baseUrl}/api/delete`, {
         data: { model: modelName },
@@ -1204,6 +1246,13 @@ export class OllamaService {
   public async unloadAllChatModelsExcept(targetModel: string | null): Promise<string[]> {
     await this._ensureDependencies()
     if (!this.baseUrl) return []
+
+    // #1699: on a remote server the loaded models may belong to other programs. Unloading them is left to
+    // their own keep-alive unless ai.manageRemoteModels is on.
+    if (remoteModelsProtected(this.backend, await KVStore.getValue('ai.manageRemoteModels'))) {
+      logger.debug('[OllamaService] Remote AI server: not unloading models other programs may be using')
+      return []
+    }
 
     let loadedModels: string[] = []
     try {
