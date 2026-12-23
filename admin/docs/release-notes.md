@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## Version 1.36.0 - December 23, 2026
 
 ### Features
 - **Apps**: add a gaming icon for custom apps, and show a placeholder box for unknown icon names (#1420). Thanks @chriscrosstalk for the contribution!
