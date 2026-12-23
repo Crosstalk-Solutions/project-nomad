@@ -127,6 +127,16 @@ export class DownloadService {
     const drugDownloads = drugInFlight
       ? [drugInFlight].map(({ job, state }) => {
           const parsed = this.parseProgress(job.progress)
+          // A continuation waiting out its pacing delay or a retry (#1779) has no progress of its
+          // own yet: show the parts already downloaded rather than dropping to 0%.
+          if (!parsed.percent && job.data.partIndex && job.data.totalParts) {
+            parsed.percent = Math.floor((job.data.partIndex / job.data.totalParts) * 100)
+            const recorded: Array<{ bytes?: number }> = job.data.recordedParts ?? []
+            parsed.downloadedBytes ??= recorded.reduce((sum, p) => sum + (p.bytes || 0), 0)
+          }
+          // openFDA rate-limits NOMAD's download traffic as a whole (#1779). Say so,
+          // instead of a bare "Waiting..." or an HTTP status code.
+          const rateLimited = /status code 429/.test(job.failedReason ?? '')
           return {
             jobId: DownloadDrugDataJob.jobId,
             url: 'https://api.fda.gov/download.json',
@@ -138,7 +148,15 @@ export class DownloadService {
             totalBytes: parsed.totalBytes,
             lastProgressTime: parsed.lastProgressTime,
             status: state,
-            failedReason: job.failedReason || undefined,
+            failedReason: rateLimited
+              ? 'openFDA is limiting downloads right now. Please try again in an hour or two.'
+              : job.failedReason || undefined,
+            statusMessage:
+              rateLimited && state === 'delayed'
+                ? 'openFDA is busy. NOMAD will keep retrying automatically.'
+                : state === 'delayed' && job.failedReason
+                  ? `NOMAD will keep retrying automatically. Last error: ${job.failedReason}`
+                  : undefined,
           }
         })
       : []
@@ -154,11 +172,17 @@ export class DownloadService {
   }
 
   async removeFailedJob(jobId: string): Promise<void> {
+    // The drug card always reports the deterministic jobId, but the part that failed
+    // usually ran under an auto-generated one, so clear the queue's failed set.
+    if (jobId === DownloadDrugDataJob.jobId) {
+      await this.queueService.getQueue(DownloadDrugDataJob.queue).clean(0, 0, 'failed')
+      return
+    }
+
     for (const queueName of [
       RunDownloadJob.queue,
       RunExtractPmtilesJob.queue,
       DownloadModelJob.queue,
-      DownloadDrugDataJob.queue,
     ]) {
       const queue = this.queueService.getQueue(queueName)
       const job = await queue.getJob(jobId)
@@ -181,6 +205,25 @@ export class DownloadService {
   }
 
   async retryFailedJob(jobId: string): Promise<{ success: boolean; message: string }> {
+    if (jobId === DownloadDrugDataJob.jobId) {
+      const failed = await this.queueService.getQueue(DownloadDrugDataJob.queue).getJobs(['failed'])
+      const newest = failed
+        .filter((job) => job?.data != null)
+        .sort((a, b) => (b.finishedOn ?? 0) - (a.finishedOn ?? 0))[0]
+      if (!newest) {
+        return {
+          success: false,
+          message: 'Failed job not found. It may have already been dismissed.',
+        }
+      }
+      // dispatch() clears the failed jobs; parts already on disk are not downloaded again.
+      const result = await DownloadDrugDataJob.dispatch(
+        newest.data.autoChain ?? true,
+        newest.data.resourceMeta
+      )
+      return { success: true, message: result.message }
+    }
+
     // Search both the file download queue and the model download queue
     for (const queueName of [RunDownloadJob.queue, DownloadModelJob.queue]) {
       const queue = this.queueService.getQueue(queueName)

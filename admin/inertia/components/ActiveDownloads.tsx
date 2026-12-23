@@ -269,7 +269,9 @@ const ActiveDownloads = ({ filetype, withHeader = false }: ActiveDownloadProps) 
                       {status === 'queued' && (
                         <>
                           <div className="w-2 h-2 rounded-full bg-desert-stone" />
-                          <span className="text-xs text-text-muted">Waiting...</span>
+                          <span className="text-xs text-text-muted">
+                            {download.statusMessage ?? 'Waiting...'}
+                          </span>
                         </>
                       )}
                       {status === 'active' && (
