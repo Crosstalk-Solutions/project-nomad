@@ -1,5 +1,14 @@
 # Release Notes
 
+## Unreleased
+
+### Features
+
+### Bug Fixes
+- **Downloads**: fix handling of the new Kiwix download URL format (#1807). Thanks @chiliec for the contribution!
+
+### Improvements
+
 ## Version 1.36.0 - December 23, 2026
 
 ### Features
