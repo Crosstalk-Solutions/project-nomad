@@ -31,6 +31,16 @@ export type GuardrailReason =
       freeBytes: number
       thresholdBytes: number
     }
+  // The knowledge base would not fit the machine's memory (searches time out), see app/utils/kb_memory.ts
+  | {
+      kind: 'over_memory'
+      estimateBytes: number
+      level: 'use_compact' | 'too_large'
+      neededBytes: number
+      compactBytes: number
+      budgetBytes: number
+      compact: boolean
+    }
 
 export type GuardrailVerdict = {
   trips: boolean
@@ -47,6 +57,14 @@ export type GuardrailVerdict = {
 export function evaluateGuardrail(input: {
   estimateBytes: number
   freeBytes: number
+  /** GET /api/rag/storage?addChunks=<batch chunks>; omitted when unknown */
+  memory?: {
+    level: 'ok' | 'use_compact' | 'too_large'
+    neededBytes: number
+    compactBytes: number
+    budgetBytes: number
+    compact: boolean
+  } | null
 }): GuardrailVerdict {
   const reasons: GuardrailReason[] = []
 
@@ -68,6 +86,18 @@ export function evaluateGuardrail(input: {
         thresholdBytes: relativeThreshold,
       })
     }
+  }
+
+  if (input.memory && input.memory.level !== 'ok') {
+    reasons.push({
+      kind: 'over_memory',
+      estimateBytes: input.estimateBytes,
+      level: input.memory.level,
+      neededBytes: input.memory.neededBytes,
+      compactBytes: input.memory.compactBytes,
+      budgetBytes: input.memory.budgetBytes,
+      compact: input.memory.compact,
+    })
   }
 
   return { trips: reasons.length > 0, reasons }
