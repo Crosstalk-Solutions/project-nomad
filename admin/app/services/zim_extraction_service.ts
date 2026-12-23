@@ -8,6 +8,12 @@ import { randomUUID } from 'node:crypto'
 import { access } from 'node:fs/promises'
 import { isValidZimFile } from '../utils/fs.js'
 import { hasResumeCursor, openZimBatchRange } from '../utils/zim_batch_resume.js'
+import {
+    getSharedJsonPageId,
+    parseSharedJsonPages,
+    readSharedJsonArticle,
+    type SharedJsonPage,
+} from '../utils/zim_json_articles.js'
 
 // How often a legacy from-the-start scan yields so BullMQ can renew its lock.
 // The seek path does not need this; the scan is only for jobs queued before a
@@ -74,6 +80,8 @@ export class ZIMExtractionService {
             // Extract archive-level metadata once
             const archiveMetadata = this.extractArchiveMetadata(archive)
             logger.info(`[ZIMExtractionService]: Archive metadata - Title: ${archiveMetadata.title}, Language: ${archiveMetadata.language}`)
+            const sharedJsonPages = this.loadSharedJsonPages(archive)
+            const usesSharedJsonArticles = sharedJsonPages !== null
 
             let articlesProcessed = 0
             let articlesSkipped = 0
@@ -106,7 +114,7 @@ export class ZIMExtractionService {
                     if (legacyEntriesVisited % LEGACY_SCAN_YIELD_EVERY === 0) {
                         await new Promise((resolve) => setImmediate(resolve))
                     }
-                    if (this.isArticleEntry(entry) && !processedPaths.has(entry.path)) {
+                    if (this.isArticleEntry(entry, usesSharedJsonArticles) && !processedPaths.has(entry.path)) {
                         articlesSkipped++
                     }
                     continue
@@ -118,7 +126,7 @@ export class ZIMExtractionService {
 
                 direntsConsumed++
 
-                if (!this.isArticleEntry(entry)) {
+                if (!this.isArticleEntry(entry, usesSharedJsonArticles)) {
                     logger.debug(`[ZIMExtractionService]: Skipping non-article entry at path: ${entry.path}`)
                     continue
                 }
@@ -129,16 +137,19 @@ export class ZIMExtractionService {
                 }
                 processedPaths.add(entry.path)
 
-                const item = entry.item
-                const blob = item.data
-                const html = this.getCleanedHTMLString(blob.data)
+                const rawContent = entry.item.data.data.toString('utf-8')
+                const jsonArticle = sharedJsonPages
+                    ? readSharedJsonArticle(rawContent, entry.path, entry.title, sharedJsonPages)
+                    : null
+                const html = this.getCleanedHTMLString(jsonArticle ? jsonArticle.htmlBody : rawContent)
+                const articleTitle = jsonArticle?.title || entry.title || entry.path
+                const articlePath = jsonArticle?.path || entry.path
 
                 const strategy = opts.strategy || this.chooseChunkingStrategy(html);
                 logger.debug(`[ZIMExtractionService]: Chosen chunking strategy for path ${entry.path}: ${strategy}`)
 
                 // Generate a unique document ID. All chunks from same article will share it
                 const documentId = randomUUID()
-                const articleTitle = entry.title || entry.path
 
                 let chunks: ZIMContentChunk[]
 
@@ -147,7 +158,7 @@ export class ZIMExtractionService {
                     chunks = structured.sections.map(s => ({
                         text: s.text,
                         articleTitle,
-                        articlePath: entry.path,
+                        articlePath,
                         sectionTitle: s.heading,
                         fullTitle: `${articleTitle} - ${s.heading}`,
                         hierarchy: `${articleTitle} > ${s.heading}`,
@@ -162,7 +173,7 @@ export class ZIMExtractionService {
                     chunks = [{
                         text,
                         articleTitle,
-                        articlePath: entry.path,
+                        articlePath,
                         sectionTitle: articleTitle, // Same as article for simple strategy
                         fullTitle: articleTitle,
                         hierarchy: articleTitle,
@@ -219,8 +230,7 @@ export class ZIMExtractionService {
         return this.hasStructuredHeadings(html) ? 'structured' : 'simple';
     }
 
-    private getCleanedHTMLString(buff: Buffer<ArrayBufferLike>): string {
-        const rawString = buff.toString('utf-8');
+    private getCleanedHTMLString(rawString: string): string {
         const $ = cheerio.load(rawString);
 
         HTML_SELECTORS_TO_REMOVE.forEach((selector) => {
@@ -286,9 +296,26 @@ export class ZIMExtractionService {
         return sectionsWithContent >= 2;
     }
 
-    private isArticleEntry(entry: Entry): boolean {
+    private loadSharedJsonPages(archive: Archive): Map<string, SharedJsonPage> | null {
+        try {
+            if (!archive.hasEntryByPath('content/shared.json')) return null
+            const entry = archive.getEntryByPath('content/shared.json')
+            if (entry.isRedirect) return null
+            const pages = parseSharedJsonPages(entry.item.data.data.toString('utf-8'))
+            if (!pages) {
+                logger.warn('[ZIMExtractionService]: Ignoring unreadable content/shared.json')
+            }
+            return pages
+        } catch (error) {
+            logger.warn({ err: error }, '[ZIMExtractionService]: Could not read content/shared.json')
+            return null
+        }
+    }
+
+    private isArticleEntry(entry: Entry, usesSharedJsonArticles = false): boolean {
         try {
             if (entry.isRedirect) return false;
+            if (usesSharedJsonArticles) return getSharedJsonPageId(entry.path) !== null;
 
             const item = entry.item;
             const mimeType = item.mimetype;
