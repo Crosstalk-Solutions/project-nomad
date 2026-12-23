@@ -1,7 +1,25 @@
 import * as assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { findReplacedWikipediaFiles, zimFilenameStem } from '../../app/utils/zim_filename.js'
+import {
+  findReplacedWikipediaFiles,
+  normalizeRemoteZimDownloadUrl,
+  zimFilenameStem,
+} from '../../app/utils/zim_filename.js'
+
+test('normalizeRemoteZimDownloadUrl preserves direct .zim links', () => {
+  assert.equal(
+    normalizeRemoteZimDownloadUrl('https://download.kiwix.org/zim/wikipedia/wikipedia_en_all_nopic_2026-04.zim'),
+    'https://download.kiwix.org/zim/wikipedia/wikipedia_en_all_nopic_2026-04.zim'
+  )
+})
+
+test('normalizeRemoteZimDownloadUrl strips a .meta4 suffix only when present', () => {
+  assert.equal(
+    normalizeRemoteZimDownloadUrl('https://download.kiwix.org/zim/wikipedia/wikipedia_en_all_nopic_2026-04.zim.meta4'),
+    'https://download.kiwix.org/zim/wikipedia/wikipedia_en_all_nopic_2026-04.zim'
+  )
+})
 
 test('zimFilenameStem strips YYYY-MM date suffix', () => {
   assert.equal(zimFilenameStem('wikipedia_en_all_nopic_2026-02.zim'), 'wikipedia_en_all_nopic')

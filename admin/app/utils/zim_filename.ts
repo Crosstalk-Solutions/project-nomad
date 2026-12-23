@@ -25,6 +25,11 @@ export function findReplacedWikipediaFiles(
   )
 }
 
+/** Strip a trailing `.meta4` metadata suffix from a Kiwix catalog link while preserving direct `.zim` URLs. */
+export function normalizeRemoteZimDownloadUrl(href: string): string {
+  return href.endsWith('.meta4') ? href.slice(0, -'.meta4'.length) : href
+}
+
 /**
  * True when `filename` is a release of one of the Wikipedia selector's own options (same stem),
  * as opposed to another corpus that merely shares the `wikipedia_en_` prefix — e.g. the curated

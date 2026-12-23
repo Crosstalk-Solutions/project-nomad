@@ -11,6 +11,7 @@ import { isRawListRemoteZimFilesResponse, isRawRemoteZimFileEntry } from '../../
 import {
   findReplacedWikipediaFiles,
   isWikipediaSelectorFile,
+  normalizeRemoteZimDownloadUrl,
   zimFilenameStem,
 } from '../utils/zim_filename.js'
 import { decideSupersededDeletion } from '../utils/superseded_resource.js'
@@ -168,8 +169,8 @@ export class ZimService {
         )
         if (!downloadLink) continue
 
-        // downloadLink['href'] ends with .meta4; strip that to get the actual .zim URL.
-        const download_url = downloadLink['href'].substring(0, downloadLink['href'].length - 6)
+        // Strip `.meta4` only when present; direct .zim catalog links must stay intact.
+        const download_url = normalizeRemoteZimDownloadUrl(downloadLink['href'])
         const file_name = download_url.split('/').pop() || `${entry.title}.zim`
         if (existingKeys.has(file_name)) continue
         if (seenIds.has(entry.id)) continue
