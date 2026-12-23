@@ -21,3 +21,7 @@ export function isRawListRemoteZimFilesResponse(obj: any): obj is RawListRemoteZ
 export function isRawRemoteZimFileEntry(obj: any): obj is RawRemoteZimFileEntry {
   return obj && typeof obj === 'object' && 'id' in obj && 'title' in obj && 'summary' in obj
 }
+
+export function zimUrlFromOpdsHref(href: string): string {
+  return href.endsWith('.meta4') ? href.slice(0, -'.meta4'.length) : href
+}

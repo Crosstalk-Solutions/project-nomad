@@ -3,7 +3,7 @@ import { XMLParser } from 'fast-xml-parser'
 import { DateTime } from 'luxon'
 import logger from '@adonisjs/core/services/logger'
 import InstalledResource from '#models/installed_resource'
-import { isRawListRemoteZimFilesResponse } from '../../util/zim.js'
+import { isRawListRemoteZimFilesResponse, zimUrlFromOpdsHref } from '../../util/zim.js'
 import { KIWIX_CATALOG_BASE_URL } from '../../constants/kiwix.js'
 
 /**
@@ -235,9 +235,7 @@ export class KiwixCatalogService {
       )
       if (!downloadLink) continue
 
-      // The OPDS href ends with `.meta4`; strip it to get the real .zim URL.
-      const href: string = downloadLink.href
-      const download_url = href.endsWith('.meta4') ? href.slice(0, -'.meta4'.length) : href
+      const download_url = zimUrlFromOpdsHref(downloadLink.href)
       const file_name = download_url.split('/').pop() || ''
       if (!file_name) continue
 

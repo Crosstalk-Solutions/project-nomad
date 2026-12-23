@@ -7,7 +7,11 @@ import {
 import axios from 'axios'
 import * as cheerio from 'cheerio'
 import { XMLParser } from 'fast-xml-parser'
-import { isRawListRemoteZimFilesResponse, isRawRemoteZimFileEntry } from '../../util/zim.js'
+import {
+  isRawListRemoteZimFilesResponse,
+  isRawRemoteZimFileEntry,
+  zimUrlFromOpdsHref,
+} from '../../util/zim.js'
 import {
   findReplacedWikipediaFiles,
   isWikipediaSelectorFile,
@@ -169,8 +173,7 @@ export class ZimService {
         )
         if (!downloadLink) continue
 
-        // downloadLink['href'] ends with .meta4; strip that to get the actual .zim URL.
-        const download_url = downloadLink['href'].substring(0, downloadLink['href'].length - 6)
+        const download_url = zimUrlFromOpdsHref(downloadLink['href'])
         const file_name = filenameFromUrl(download_url) || `${entry.title}.zim`
         if (existingKeys.has(file_name)) continue
         if (seenIds.has(entry.id)) continue
