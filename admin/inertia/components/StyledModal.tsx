@@ -75,7 +75,7 @@ const StyledModal: React.FC<StyledModalProps> = ({
                 <div className="mt-2 !h-fit">{children}</div>
               </div>
             </div>
-            <div className="mt-5 sm:mt-6 sm:grid sm:grid-flow-row-dense sm:grid-cols-2 sm:gap-3">
+            <div className="mt-5 sm:mt-6 sm:grid sm:grid-flow-col sm:auto-cols-fr sm:gap-3">
               {cancelText && onCancel && (
                 <StyledButton
                   variant="outline"
