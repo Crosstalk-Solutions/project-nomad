@@ -672,7 +672,7 @@ export default function Chat({
                 {activeSession?.title || 'New Chat'}
               </h2>
             </div>
-            <div className="flex items-center gap-2 sm:gap-4 min-w-0">
+            <div className="ml-auto flex flex-col items-end gap-2 sm:ml-0 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end sm:gap-4 min-w-0">
               {remoteOllamaUrlSetting?.value && (
                 <span
                   className={classNames(
