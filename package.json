@@ -1,6 +1,6 @@
 {
   "name": "project-nomad",
-  "version": "1.36.0-rc.3",
+  "version": "1.36.0",
   "description": "Project NOMAD - an offline-first knowledge and education server.",
   "main": "index.js",
   "scripts": {
