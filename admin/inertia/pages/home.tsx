@@ -312,7 +312,9 @@ export default function Home(props: {
               )}
               <div className="flex items-center justify-center mb-2">{item.icon}</div>
               <h3 className="font-bold text-2xl">{item.label}</h3>
-              {item.poweredBy && <p className="text-sm opacity-80">Powered by {item.poweredBy}</p>}
+              {item.poweredBy && (
+                <p className={item.isStopped ? 'text-sm' : 'text-sm opacity-80'}>Powered by {item.poweredBy}</p>
+              )}
               <p className="xl:text-lg mt-2">{item.description}</p>
             </div>
           )
