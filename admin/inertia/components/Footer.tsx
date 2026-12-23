@@ -4,10 +4,12 @@ import { UsePageProps } from '../../types/system'
 import ThemeToggle from '~/components/ThemeToggle'
 import { IconBug } from '@tabler/icons-react'
 import DebugInfoModal from './DebugInfoModal'
+import { SnowButton, Snowfall } from './Snow'
 
 export default function Footer() {
   const { appVersion } = usePage().props as unknown as UsePageProps
   const [debugModalOpen, setDebugModalOpen] = useState(false)
+  const [snowing, setSnowing] = useState(false)
 
   return (
     <footer>
@@ -24,8 +26,10 @@ export default function Footer() {
           Debug Info
         </button>
         <ThemeToggle />
+        <SnowButton snowing={snowing} setSnowing={setSnowing} />
       </div>
       <DebugInfoModal open={debugModalOpen} onClose={() => setDebugModalOpen(false)} />
+      {snowing && <Snowfall />}
     </footer>
   )
 }
