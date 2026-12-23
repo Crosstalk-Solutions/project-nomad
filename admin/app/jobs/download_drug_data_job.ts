@@ -1,9 +1,9 @@
-import { Job } from 'bullmq'
+import { Job, UnrecoverableError } from 'bullmq'
 import { access, mkdir, constants } from 'node:fs/promises'
 import { join } from 'node:path'
 import logger from '@adonisjs/core/services/logger'
 import { QueueService } from '#services/queue_service'
-import { doResumableDownload } from '../utils/downloads.js'
+import { doResumableDownload, InsufficientDiskSpaceError } from '../utils/downloads.js'
 import { parseDrugLabelManifest, partZipPath, manifestBytesTotal } from '../../util/drug_labels.js'
 import type {
   DownloadDrugDataJobParams,
@@ -65,10 +65,12 @@ export class DownloadDrugDataJob {
   // ─── Public API ────────────────────────────────────────────────────────────
 
   /**
-   * Dispatch the initial download (pass 0). Idempotent on the deterministic
-   * jobId. A finished/failed prior job under that id is cleared first so the
-   * "Download FDA data" button can always restart (resume is handled at the
-   * file level by doResumableDownload).
+   * Dispatch the initial download (pass 0). A no-op while any part is in flight:
+   * parts after the first run under auto-generated ids, so the whole queue is
+   * checked, not only the deterministic jobId. Finished and failed prior jobs are
+   * cleared first so the "Download FDA data" button can always restart (resume is
+   * handled at the file level by doResumableDownload) and an old failure can't
+   * resurface on the downloads card after a newer run succeeds.
    *
    * @param autoChain - dispatch the ingest phase after the last part. Default true.
    * @param resourceMeta - install-state identity when the install came through a
@@ -79,12 +81,14 @@ export class DownloadDrugDataJob {
     const queueService = QueueService.getInstance()
     const queue = queueService.getQueue(this.queue)
 
+    const inFlight = (await queue.getJobs(['active', 'waiting', 'delayed'])).find(Boolean)
+    if (inFlight) {
+      return { job: inFlight, created: false, message: 'Drug data download already running' }
+    }
+
+    await queue.clean(0, 0, 'failed')
     const existing = await queue.getJob(this.jobId)
     if (existing) {
-      const state = await existing.getState()
-      if (state === 'active' || state === 'waiting' || state === 'delayed') {
-        return { job: existing, created: false, message: 'Drug data download already running' }
-      }
       try {
         await existing.remove()
       } catch {
@@ -158,7 +162,9 @@ export class DownloadDrugDataJob {
       manifest = params.manifest
     }
 
-    const totalParts = params.totalParts ?? manifest.partitions.length
+    // `||`, not `??`: pass 0 stores totalParts 0 before fetching the manifest, and a
+    // retry after a failed fetch reads that 0 back.
+    const totalParts = params.totalParts || manifest.partitions.length
 
     if (partIndex >= totalParts) {
       logger.warn(
@@ -233,6 +239,12 @@ export class DownloadDrugDataJob {
           .catch(() => {})
         void job.updateData({ ...job.data, bytesDownloaded: progress.downloadedBytes }).catch(() => {})
       },
+    }).catch((error) => {
+      // Retrying won't free space: fail now with the reason instead of waiting out two hours.
+      if (error instanceof InsufficientDiskSpaceError || error?.code === 'ENOSPC') {
+        throw new UnrecoverableError(error.message)
+      }
+      throw error
     })
     logger.info(`[DownloadDrugDataJob] Download complete: ${zipPath} (${partBytes} bytes)`)
 
@@ -309,7 +321,7 @@ export class DownloadDrugDataJob {
         await mkdir(STORAGE_BASE, { recursive: true })
       } catch (mkdirErr) {
         await job.updateData({ ...job.data, phase: 'failed' })
-        throw new Error(
+        throw new UnrecoverableError(
           `Storage drive not available: cannot write to ${STORAGE_BASE} (${
             mkdirErr instanceof Error ? mkdirErr.message : String(mkdirErr)
           })`

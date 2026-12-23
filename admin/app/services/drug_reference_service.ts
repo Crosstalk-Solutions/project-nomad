@@ -456,17 +456,7 @@ export class DrugReferenceService {
     }
 
     // Don't stack on top of an in-flight download/ingest.
-    const [dlJob, ingJob] = await Promise.all([
-      DownloadDrugDataJob.getJob(),
-      IngestDrugDataJob.getJob(),
-    ])
-    const activeStates = ['active', 'waiting', 'delayed']
-    const dlState = dlJob ? await dlJob.getState() : undefined
-    const ingState = ingJob ? await ingJob.getState() : undefined
-    if (
-      (dlState && activeStates.includes(dlState)) ||
-      (ingState && activeStates.includes(ingState))
-    ) {
+    if (await this.isJobInFlight()) {
       return { started: false, reason: 'job-in-flight' }
     }
 
