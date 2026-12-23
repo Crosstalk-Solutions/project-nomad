@@ -369,8 +369,8 @@ export class SystemService {
 
   /**
    * Status for rows Docker can't report on (see externalProbeTarget): 'running' when the endpoint
-   * answers, 'unreachable' when it doesn't. Only the Supply Depot shows it, so only that page waits
-   * on the probes; getServices() stays Docker-only for every other caller.
+   * answers, 'unreachable' when it doesn't. Only the Supply Depot and GET /system/services (which
+   * gates the chat button) wait on the probes; getServices() stays Docker-only for every other caller.
    */
   async withExternalStatus(services: ServiceSlim[]): Promise<ServiceSlim[]> {
     const aiBackend = await resolveAiBackend()

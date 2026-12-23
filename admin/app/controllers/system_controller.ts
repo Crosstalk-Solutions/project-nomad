@@ -58,7 +58,9 @@ export default class SystemController {
     }
 
     async getServices({ }: HttpContext) {
-        return await this.systemService.getServices({ installedOnly: true });
+        return await this.systemService.withExternalStatus(
+            await this.systemService.getServices({ installedOnly: true })
+        );
     }
 
     async installService({ request, response }: HttpContext) {
