@@ -18,6 +18,11 @@ export const KV_STORE_SCHEMA = {
   // before they are injected and cited (#1341). Unset means OFF: the check costs
   // a model call per turn and only pays off on ~8B-class models.
   'rag.relevanceCheck':         'boolean',
+  // Whether indexing a ZIM also embeds the translations it ships beside its
+  // articles as `<Title>/<language>` subpages (#1453). Unset means OFF: only
+  // the language the archive declares is indexed. Applies to ZIMs indexed after
+  // the change; re-embed a file to apply it to one already indexed.
+  'rag.indexAllLanguages':      'boolean',
   'system.updateAvailable':     'boolean',
   'system.latestVersion':       'string',
   'system.earlyAccess':         'boolean',

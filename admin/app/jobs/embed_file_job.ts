@@ -27,6 +27,10 @@ export interface EmbedFileJobParams {
   // Dirents already finished. Present from the second batch on, so extraction
   // can seek instead of recounting batchOffset.
   resumeAtDirent?: number
+  // Running total of ZIM entries skipped as other-language translations in
+  // prior batches, carried forward like chunksSoFar so the final batch can
+  // record it on the file's row (#1453).
+  otherLanguageSkippedSoFar?: number
 }
 
 export class EmbedFileJob {
@@ -199,6 +203,8 @@ export class EmbedFileJob {
         // Dispatch next batch (not final yet). Carry forward the running
         // chunk count so the final batch can persist an accurate total (#933).
         const chunksSoFarNext = (job.data.chunksSoFar || 0) + (result.chunks || 0)
+        const otherLanguageSkippedNext =
+          (job.data.otherLanguageSkippedSoFar || 0) + (result.otherLanguageSkipped || 0)
         await EmbedFileJob.dispatch({
           filePath,
           fileName,
@@ -206,6 +212,9 @@ export class EmbedFileJob {
           totalArticles: totalArticles || result.totalArticles,
           isFinalBatch: false, // Explicitly not final
           chunksSoFar: chunksSoFarNext,
+          ...(otherLanguageSkippedNext > 0
+            ? { otherLanguageSkippedSoFar: otherLanguageSkippedNext }
+            : {}),
           // Carry the collection across batches, otherwise only batch 1 of a ZIM
           // would be tagged and the rest would land uncategorized.
           ...(effectiveCollection ? { collection: effectiveCollection } : {}),
@@ -250,6 +259,8 @@ export class EmbedFileJob {
       // (each continuation passes it forward — see EmbedFileJobParams). For a
       // non-batched file it is undefined and we just count this single result.
       const totalChunks = (job.data.chunksSoFar || 0) + (result.chunks || 0)
+      const totalOtherLanguageSkipped =
+        (job.data.otherLanguageSkippedSoFar || 0) + (result.otherLanguageSkipped || 0)
       await this.safeUpdateProgress(job, 100)
       await job.updateData({
         ...job.data,
@@ -262,7 +273,12 @@ export class EmbedFileJob {
       // BullMQ's :completed retention (50 jobs) ages out, so the state row is
       // the only durable record of "this file finished embedding".
       try {
-        await KbIngestState.markIndexed(filePath, totalChunks, effectiveCollection)
+        await KbIngestState.markIndexed(
+          filePath,
+          totalChunks,
+          effectiveCollection,
+          totalOtherLanguageSkipped
+        )
       } catch (stateErr) {
         logger.warn(
           `[EmbedFileJob] Failed to persist ingest state for ${fileName}: %s`,
@@ -271,6 +287,11 @@ export class EmbedFileJob {
       }
 
       const batchMsg = isZimBatch ? ` (final batch, total chunks: ${totalChunks})` : ''
+      if (totalOtherLanguageSkipped > 0) {
+        logger.info(
+          `[EmbedFileJob] Skipped ${totalOtherLanguageSkipped} entries in other languages while indexing ${fileName}`
+        )
+      }
       logger.info(
         `[EmbedFileJob] Successfully embedded ${result.chunks} chunks from file: ${fileName}${batchMsg}`
       )
