@@ -27,6 +27,11 @@ export interface DrugLabelManifest {
   export_date: string
   total_records: number
   partitions: DrugLabelPartition[]
+  /**
+   * Where the parts come from. 'mirror' = Project NOMAD's copy behind the
+   * entitlement Worker (official builds); 'openfda' or absent = download.open.fda.gov.
+   */
+  source?: 'mirror' | 'openfda'
 }
 
 // ─── Download-state marker (persisted in KV, no migration) ────────────────────

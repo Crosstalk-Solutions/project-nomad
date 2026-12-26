@@ -99,6 +99,10 @@ No. The software license does not cover the Project NOMAD name or logo. Project 
 
 You can't use the name or logo in your product name, branding or marketing, or in any way that suggests your product is official, endorsed by, or affiliated with Project NOMAD. If you'd like to license the Project NOMAD name for your product, send us a licensing proposal through the [contact page](https://www.projectnomad.us/contact).
 
+## I forked Project NOMAD. How should my fork identify itself?
+
+As your own project, not as Project NOMAD. That includes your product name and branding, and also how your build identifies itself to other services. NOMAD sends a User-Agent header when it downloads content. Official Project NOMAD releases send `ProjectNOMAD/1.0`; every other build, including forks and builds from source, sends `ProjectNOMAD-Unofficial/1.0` automatically. Please don't change your fork to send the official string. Content providers such as openFDA, Kiwix and Wikimedia use it to tell official NOMAD traffic apart, and sending it from a fork misrepresents your build as an official release. You're welcome to change it to your own project's name.
+
 ## Are the content collections and AI models covered by NOMAD's license?
 
 No. NOMAD downloads content and AI models from third parties, including Wikipedia, Khan Academy, OpenStreetMap and the publishers of each AI model. Each one carries its own license, and some of those licenses prohibit commercial use. If you preload content on a device you sell, you're responsible for reviewing and complying with every one of them.

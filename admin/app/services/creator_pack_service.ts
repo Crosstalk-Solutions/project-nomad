@@ -9,14 +9,12 @@ import { ZIM_STORAGE_PATH } from '../utils/fs.js'
 import { resolveInside } from '../utils/remote_filename.js'
 import { SERVICE_NAMES } from '../../constants/service_names.js'
 import type { CreatorPacksSpec, CreatorPackWithStatus } from '../../types/collections.js'
+import { getEntitlementWorkerBase } from '../utils/hosted_content_auth.js'
 
 // ZIMs report as octet-stream from the Worker (Content-Type is set explicitly to
 // application/octet-stream in worker/src/index.js). Mirror the ZimService allowlist.
 const ZIM_MIME_TYPES = ['application/x-zim', 'application/x-openzim', 'application/octet-stream']
 
-// Default entitlement Worker origin. Overridable via CREATOR_PACKS_WORKER_BASE so
-// we can move to a branded packs.projectnomad.us domain without a code change.
-const DEFAULT_WORKER_BASE = 'https://nomad-packs-worker.chris-556.workers.dev'
 
 /**
  * Outcome of an install request. Discriminated on `code` so the controller can
@@ -51,7 +49,7 @@ export class CreatorPackService {
   }
 
   private get workerBase(): string {
-    return (env.get('CREATOR_PACKS_WORKER_BASE') || DEFAULT_WORKER_BASE).replace(/\/+$/, '')
+    return getEntitlementWorkerBase()
   }
 
   /**
