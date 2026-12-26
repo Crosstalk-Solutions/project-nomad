@@ -138,7 +138,7 @@ export class ZIMExtractionService {
                 processedPaths.add(entry.path)
 
                 const rawContent = entry.item.data.data.toString('utf-8')
-                const jsonArticle = sharedJsonPages
+                const jsonArticle = sharedJsonPages && getSharedJsonPageId(entry.path) !== null
                     ? readSharedJsonArticle(rawContent, entry.path, entry.title, sharedJsonPages)
                     : null
                 const html = this.getCleanedHTMLString(jsonArticle ? jsonArticle.htmlBody : rawContent)
@@ -315,12 +315,19 @@ export class ZIMExtractionService {
     private isArticleEntry(entry: Entry, usesSharedJsonArticles = false): boolean {
         try {
             if (entry.isRedirect) return false;
-            if (usesSharedJsonArticles) return getSharedJsonPageId(entry.path) !== null;
+            if (usesSharedJsonArticles && getSharedJsonPageId(entry.path) !== null) return true;
 
             const item = entry.item;
             const mimeType = item.mimetype;
 
-            return mimeType === 'text/html' || mimeType === 'application/xhtml+xml';
+            if (mimeType !== 'text/html' && mimeType !== 'application/xhtml+xml') return false;
+            if (!usesSharedJsonArticles || !/^index\/page_[^/]+$/.test(entry.path)) return true;
+
+            const $ = cheerio.load(item.data.data.toString('utf-8'));
+            const refresh = $('head meta[http-equiv="refresh"]').attr('content') ?? '';
+            const body = $('body');
+            const redirectsToApp = /^\s*0\s*;\s*url\s*=\s*['"]?\.\.\/index\.html#\//i.test(refresh);
+            return !redirectsToApp || body.children().length > 0 || body.text().trim().length > 0;
         } catch {
             return false;
         }

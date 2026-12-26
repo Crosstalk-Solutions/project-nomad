@@ -27,7 +27,7 @@ function indexStubHtml(path: string) {
   return `<html><head><meta http-equiv="refresh" content="0;URL='../index.html#/${path}'" /></head><body></body></html>`
 }
 
-async function createLibreTextsFixture(pages: FixturePage[]) {
+async function createLibreTextsFixture(pages: FixturePage[], includeHtmlArticle = false) {
   const dir = await mkdtemp(join(tmpdir(), 'nomad-libretexts-'))
   const file = join(dir, 'libretexts-test.zim')
   const creator = new Creator()
@@ -74,6 +74,18 @@ async function createLibreTextsFixture(pages: FixturePage[]) {
         page.title,
         FRONT_ARTICLE,
         indexStubHtml(page.path)
+      )
+    )
+  }
+
+  if (includeHtmlArticle) {
+    await creator.addItem(
+      new StringItem(
+        'index/page_field-guide',
+        'text/html',
+        'Field guide',
+        FRONT_ARTICLE,
+        '<html><head><title>Field guide</title></head><body><p>Notes from a field survey.</p></body></html>'
       )
     )
   }
@@ -151,6 +163,47 @@ test('batched LibreTexts extraction visits every JSON article exactly once', asy
     }
 
     assert.deepEqual(paths, ['course/page-1', 'course/page-2', 'course/page-3'])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}).timeout(60000)
+
+test('mixed archives retain real HTML articles and skip empty search stubs', async () => {
+  const { dir, file } = await createLibreTextsFixture(
+    [
+      {
+        id: '42',
+        title: 'Algebra',
+        path: 'math/algebra',
+        htmlBody: '<p>Equations have unknowns.</p>',
+      },
+    ],
+    true
+  )
+
+  try {
+    const service = new ZIMExtractionService()
+    const first = await service.extractZIMContent(file, { batchSize: 1 })
+    const resumed = await service.extractZIMContent(file, {
+      batchSize: 1,
+      startOffset: 1,
+      resumeAtDirent: first.resumeAtDirent,
+    })
+    const recounted = await service.extractZIMContent(file, { batchSize: 1, startOffset: 1 })
+
+    assert.equal(first.articlesProcessed, 1)
+    assert.deepEqual(
+      first.chunks.map((chunk) => chunk.articlePath),
+      ['math/algebra']
+    )
+    for (const result of [resumed, recounted]) {
+      assert.equal(result.articlesProcessed, 1)
+      assert.deepEqual(
+        result.chunks.map((chunk) => chunk.articlePath),
+        ['index/page_field-guide']
+      )
+      assert.match(result.chunks[0].text, /Notes from a field survey/)
+    }
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
