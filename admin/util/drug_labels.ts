@@ -425,6 +425,33 @@ export function parseDrugLabelManifest(json: unknown): DrugLabelManifest {
   }
 }
 
+/** Path of the openFDA mirror under the entitlement Worker. */
+export const DRUG_MIRROR_PREFIX = '/openfda/drug-label/'
+export const DRUG_MIRROR_MANIFEST_PATH = DRUG_MIRROR_PREFIX + 'manifest.json'
+
+/**
+ * Turn a parsed mirror manifest into one the download job can use: each
+ * partition's relative `file` becomes an absolute URL on the Worker, and the
+ * manifest is tagged `source: 'mirror'`. Throws if any partition resolves outside
+ * the mirror path, so a bad manifest can never send the app key to another host.
+ * Pure (no I/O).
+ */
+export function resolveMirrorManifest(
+  manifest: DrugLabelManifest,
+  workerBase: string
+): DrugLabelManifest {
+  const base = workerBase.replace(/\/+$/, '')
+  const allowedPrefix = base + DRUG_MIRROR_PREFIX
+  const partitions = manifest.partitions.map((p) => {
+    const resolved = new URL(p.file, base + '/').toString()
+    if (!resolved.startsWith(allowedPrefix)) {
+      throw new Error(`Mirror manifest partition outside the mirror: ${p.file}`)
+    }
+    return { ...p, file: resolved }
+  })
+  return { ...manifest, partitions, source: 'mirror' }
+}
+
 // ─── Two-step ingest helpers (pure — no I/O) ──────────────────────────────────
 
 /**

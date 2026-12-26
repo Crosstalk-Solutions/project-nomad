@@ -5,6 +5,7 @@ import {
   nameFromSplProductData,
   normalizeDrugName,
   parseDrugLabelManifest,
+  resolveMirrorManifest,
   type OpenFdaLabelRecord,
 } from '../../util/drug_labels.js'
 
@@ -528,4 +529,65 @@ test.group('mapDrugLabelRecord without an openfda block', () => {
     assert.isNull(row.brand_name)
     assert.equal(row.generic_name, 'IBUPROFEN')
   })
+})
+
+// ─── resolveMirrorManifest (openFDA mirror) ───────────────────────────────────
+
+const mirrorJson = {
+  results: {
+    drug: {
+      label: {
+        export_date: '2026-12-24',
+        total_records: 40000,
+        partitions: [
+          {
+            display_name: '/drug/label (part 1 of 2)',
+            file: '/openfda/drug-label/2026-12-24/drug-label-0001-of-0002.json.zip',
+            size_mb: '130.80',
+            records: 20000,
+          },
+          {
+            display_name: '/drug/label (part 2 of 2)',
+            file: '/openfda/drug-label/2026-12-24/drug-label-0002-of-0002.json.zip',
+            size_mb: '128.10',
+            records: 20000,
+          },
+        ],
+      },
+    },
+  },
+}
+
+test('resolveMirrorManifest: makes part URLs absolute on the Worker and tags the source', ({
+  assert,
+}) => {
+  const m = resolveMirrorManifest(parseDrugLabelManifest(mirrorJson), 'https://worker.example/')
+  assert.equal(m.source, 'mirror')
+  assert.equal(m.export_date, '2026-12-24')
+  assert.deepEqual(
+    m.partitions.map((p) => p.file),
+    [
+      'https://worker.example/openfda/drug-label/2026-12-24/drug-label-0001-of-0002.json.zip',
+      'https://worker.example/openfda/drug-label/2026-12-24/drug-label-0002-of-0002.json.zip',
+    ]
+  )
+  // Same basenames as openFDA's own URLs, so a part on disk resumes from either source.
+  assert.equal(m.partitions[0].file.split('/').pop(), 'drug-label-0001-of-0002.json.zip')
+})
+
+test('resolveMirrorManifest: refuses partitions outside the mirror path', ({ assert }) => {
+  for (const file of [
+    'https://evil.example/openfda/drug-label/x.zip',
+    '//evil.example/openfda/drug-label/x.zip',
+    '/packs/other_2026-01.zim',
+    '/openfda/drug-label/../../packs/other_2026-01.zim',
+  ]) {
+    const bad = structuredClone(mirrorJson)
+    bad.results.drug.label.partitions[1].file = file
+    assert.throws(
+      () => resolveMirrorManifest(parseDrugLabelManifest(bad), 'https://worker.example'),
+      /outside the mirror/,
+      file
+    )
+  }
 })
