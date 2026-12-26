@@ -57,8 +57,21 @@ export class InsufficientDiskSpaceError extends Error {
 // dumps.wikimedia.org, which returns HTTP 403 for a default `axios/x` (or empty)
 // User-Agent per Wikimedia's UA policy. Identify ourselves descriptively so
 // those downloads succeed.
-const DOWNLOAD_HEADERS: Record<string, string> = {
-  'User-Agent': 'ProjectNOMAD/1.0 (+https://projectnomad.us)',
+//
+// Official release images identify as `ProjectNOMAD/1.0`. Any other build (a fork
+// or a source build) identifies as `ProjectNOMAD-Unofficial/1.0`, so upstreams
+// such as openFDA, Kiwix and Wikimedia can tell official traffic from fork
+// traffic, and a fork never speaks for the official project by accident. The
+// official signal is the app key CI bakes into release images (Dockerfile,
+// build-primary-image.yml). Keep the official string exactly as it is: upstreams
+// identify NOMAD traffic by it. Forks: please do not change the unofficial string
+// to the official one; "Project NOMAD" is a registered trademark (see FAQ.md).
+export const OFFICIAL_USER_AGENT = 'ProjectNOMAD/1.0 (+https://projectnomad.us)'
+export const UNOFFICIAL_USER_AGENT =
+  'ProjectNOMAD-Unofficial/1.0 (+https://github.com/Crosstalk-Solutions/project-nomad)'
+
+export function nomadUserAgent(): string {
+  return process.env.CREATOR_PACKS_APP_KEY ? OFFICIAL_USER_AGENT : UNOFFICIAL_USER_AGENT
 }
 
 /**
@@ -95,7 +108,7 @@ export async function doResumableDownload({
   }
 
   // Merge default headers with any caller-supplied headers (e.g. Creator Packs' Authorization)
-  const headers: Record<string, string> = { ...DOWNLOAD_HEADERS, ...requestHeaders }
+  const headers: Record<string, string> = { 'User-Agent': nomadUserAgent(), ...requestHeaders }
 
   // Get file info with HEAD request first. Gated sources (Creator Packs) require
   // the auth header on the HEAD too, or the probe 401s before the GET is reached.

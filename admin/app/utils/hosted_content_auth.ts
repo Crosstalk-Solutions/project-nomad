@@ -23,6 +23,25 @@ import { isGatedResource } from './hosted_content.js'
  * The pure `isGatedResource` predicate lives in hosted_content.ts so that
  * modules which must not pull in env validation can still use it.
  */
+/**
+ * Default entitlement Worker origin (Creator Packs, hosted content, openFDA mirror).
+ * The Worker answers on both this branded domain and its original workers.dev
+ * address, which earlier releases use and which stays on so they keep working.
+ */
+export const DEFAULT_ENTITLEMENT_WORKER_BASE = 'https://nomadsupplydrop.com'
+
+/**
+ * Origin of the entitlement Worker, without a trailing slash. Overridable via
+ * CREATOR_PACKS_WORKER_BASE so the Worker can move to a branded domain without a
+ * code change.
+ */
+export function getEntitlementWorkerBase(): string {
+  return (env.get('CREATOR_PACKS_WORKER_BASE') || DEFAULT_ENTITLEMENT_WORKER_BASE).replace(
+    /\/+$/,
+    ''
+  )
+}
+
 export function getHostedContentHeaders(
   resource: Pick<SpecResource, 'auth'>
 ): Record<string, string> | undefined {

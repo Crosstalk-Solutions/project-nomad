@@ -4,7 +4,16 @@ import { join } from 'node:path'
 import logger from '@adonisjs/core/services/logger'
 import { QueueService } from '#services/queue_service'
 import { doResumableDownload, InsufficientDiskSpaceError } from '../utils/downloads.js'
-import { parseDrugLabelManifest, partZipPath, manifestBytesTotal } from '../../util/drug_labels.js'
+import {
+  DRUG_MIRROR_MANIFEST_PATH,
+  DRUG_MIRROR_PREFIX,
+  manifestBytesTotal,
+  parseDrugLabelManifest,
+  partZipPath,
+  resolveMirrorManifest,
+} from '../../util/drug_labels.js'
+import { getEntitlementWorkerBase } from '../utils/hosted_content_auth.js'
+import env from '#start/env'
 import type {
   DownloadDrugDataJobParams,
   DrugLabelManifest,
@@ -35,6 +44,52 @@ const DOWNLOAD_RETRY = {
 }
 const PART_PACING_MS = 2 * 60_000
 const SKIPPED_PART_PACING_MS = 60_000
+
+/**
+ * Project NOMAD's openFDA mirror. Official builds download the bulk files from
+ * Project NOMAD's own copy instead of download.open.fda.gov, so NOMAD installs no
+ * longer add load to openFDA. The entitlement Worker copies each new export once
+ * and serves it behind the same app key as Creator Packs, so only
+ * official release builds use it, and they use ONLY the mirror: there is no
+ * fallback to openFDA if it is down (a failure is retried like any download, and
+ * the mirror is monitored). A build without the key (a fork or a source build)
+ * uses openFDA directly with the pacing above. The mirror manifest has the same
+ * shape as openFDA's download.json.
+ */
+const MIRROR_MANIFEST_TIMEOUT_MS = 15_000
+
+function drugMirror(): { base: string; headers: Record<string, string> } | null {
+  const appKey = env.get('CREATOR_PACKS_APP_KEY')
+  if (!appKey) return null
+  return { base: getEntitlementWorkerBase(), headers: { Authorization: `Bearer ${appKey}` } }
+}
+
+/** The app key goes only to URLs under the mirror path on the Worker. */
+function mirrorHeadersFor(url: string): Record<string, string> | undefined {
+  const mirror = drugMirror()
+  if (!mirror || !url.startsWith(mirror.base + DRUG_MIRROR_PREFIX)) return undefined
+  return mirror.headers
+}
+
+/** GET a JSON document; network-level failures become the plain "No internet" message. */
+async function fetchJsonOrExplainOffline(url: string, init?: RequestInit): Promise<unknown> {
+  try {
+    const resp = await fetch(url, init)
+    if (!resp.ok) throw new Error(`HTTP ${resp.status} from ${url}`)
+    return await resp.json()
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (
+      msg.includes('ENOTFOUND') ||
+      msg.includes('ECONNREFUSED') ||
+      msg.includes('ECONNRESET') ||
+      msg.includes('fetch failed')
+    ) {
+      throw new Error(`No internet — connect to download FDA drug data. (${msg})`)
+    }
+    throw err
+  }
+}
 
 /**
  * Phase A — Download (network-only failure domain).
@@ -152,7 +207,7 @@ export class DownloadDrugDataJob {
       })
       await job.updateProgress(0)
 
-      logger.info('[DownloadDrugDataJob] Fetching manifest from api.fda.gov/download.json')
+      logger.info('[DownloadDrugDataJob] Fetching the drug label manifest')
       manifest = await this.fetchManifest()
       logger.info(
         `[DownloadDrugDataJob] Manifest: export_date=${manifest.export_date} ` +
@@ -208,11 +263,13 @@ export class DownloadDrugDataJob {
     const manifestTotalBytes = manifestBytesTotal(manifest)
 
     logger.info(`[DownloadDrugDataJob] ${partition.file} → ${zipPath}`)
+    const mirrorHeaders = mirrorHeadersFor(partition.file)
     let partBytes = 0
     let alreadyOnDisk = false
     await doResumableDownload({
       url: partition.file,
       filepath: zipPath,
+      requestHeaders: mirrorHeaders,
       timeout: 300_000, // 5-minute per-chunk timeout
       allowedMimeTypes: [], // skip MIME check — zip content-type varies across CDNs
       onComplete: async (_url, _filepath, { alreadyComplete }) => {
@@ -274,8 +331,9 @@ export class DownloadDrugDataJob {
 
       await queue.add(DownloadDrugDataJob.key, continuationParams, {
         ...DOWNLOAD_RETRY,
-        // Stay under openFDA's per-IP request limit (see PART_PACING_MS).
-        delay: alreadyOnDisk ? SKIPPED_PART_PACING_MS : PART_PACING_MS,
+        // Stay under openFDA's request limit (see PART_PACING_MS). Our own mirror
+        // needs no pacing.
+        delay: mirrorHeaders ? 0 : alreadyOnDisk ? SKIPPED_PART_PACING_MS : PART_PACING_MS,
         removeOnComplete: { count: 5 },
         removeOnFail: { count: 5 },
       })
@@ -342,26 +400,31 @@ export class DownloadDrugDataJob {
    * offline-error translation.
    */
   static async fetchManifest(): Promise<DrugLabelManifest> {
-    let json: unknown
-    try {
-      const resp = await fetch(MANIFEST_URL)
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status} from ${MANIFEST_URL}`)
-      }
-      json = await resp.json()
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (
-        msg.includes('ENOTFOUND') ||
-        msg.includes('ECONNREFUSED') ||
-        msg.includes('ECONNRESET') ||
-        msg.includes('fetch failed')
-      ) {
-        throw new Error(`No internet — connect to download FDA drug data. (${msg})`)
-      }
-      throw err
+    const mirror = drugMirror()
+    if (mirror) {
+      const manifest = await DownloadDrugDataJob.fetchMirrorManifest(mirror)
+      logger.info(
+        `[DownloadDrugDataJob] Using the Project NOMAD openFDA mirror (export_date=${manifest.export_date})`
+      )
+      return manifest
     }
-    return parseDrugLabelManifest(json)
+    return { ...(await DownloadDrugDataJob.fetchOpenFdaManifest()), source: 'openfda' }
+  }
+
+  private static async fetchMirrorManifest(mirror: {
+    base: string
+    headers: Record<string, string>
+  }): Promise<DrugLabelManifest> {
+    const url = mirror.base + DRUG_MIRROR_MANIFEST_PATH
+    const json = await fetchJsonOrExplainOffline(url, {
+      headers: mirror.headers,
+      signal: AbortSignal.timeout(MIRROR_MANIFEST_TIMEOUT_MS),
+    })
+    return resolveMirrorManifest(parseDrugLabelManifest(json), mirror.base)
+  }
+
+  private static async fetchOpenFdaManifest(): Promise<DrugLabelManifest> {
+    return parseDrugLabelManifest(await fetchJsonOrExplainOffline(MANIFEST_URL))
   }
 
   private async writeDownloadState(
