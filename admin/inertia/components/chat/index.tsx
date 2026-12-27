@@ -15,6 +15,15 @@ import Switch from '~/components/inputs/Switch'
 import InfoTooltip from '~/components/InfoTooltip'
 import { abortActiveStream, clearStreamIfCurrent } from './stream_abort'
 
+// The list of installed models while the query has none to give: one and the same array.
+// Written as `= []` in the destructuring, the default was a new array on every render for as
+// long as the query had no data: disabled, still loading, or its request failed (then
+// api.getInstalledModels() resolves to undefined and the query never gets any). The effect
+// below that seeds the thinking overrides depends on the list, so it ran after every render
+// and set state with a new object each time: the chat re-rendered in a tight loop and kept a
+// CPU core busy until the list arrived.
+const NO_MODELS: never[] = []
+
 interface ChatProps {
   enabled: boolean
   isInModal?: boolean
@@ -123,11 +132,11 @@ export default function Chat({
     refetchInterval: 15000,
   })
 
-  const { data: installedModels = [], isLoading: isLoadingModels } = useQuery({
+  const { data: installedModels = NO_MODELS, isLoading: isLoadingModels } = useQuery({
     queryKey: ['installedModels'],
     queryFn: () => api.getInstalledModels(),
     enabled,
-    select: (data) => data || [],
+    select: (data) => data || NO_MODELS,
   })
 
   const { data: knownCollections = [] } = useQuery({
