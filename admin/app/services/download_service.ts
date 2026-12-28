@@ -305,8 +305,8 @@ export class DownloadService {
    * queue (force = removes the active/locked job too), which drops the current
    * part AND every queued continuation in one shot. Scoped to the drug-download
    * queue only — the ingest queue and everything else are untouched. The on-disk
-   * parts are intentionally LEFT in place: they're resumable, and a re-trigger
-   * picks up from the .tmp rather than re-downloading. (Tracked as the v1 choice
+   * parts are intentionally LEFT in place: a re-trigger skips the finished ones
+   * and restarts only the partial one. (Tracked as the v1 choice
    * for cancel depth — full cross-process signal cancel is a follow-up.)
    */
   private async _cancelDrugDownloadJob(): Promise<{ success: boolean; message: string }> {
