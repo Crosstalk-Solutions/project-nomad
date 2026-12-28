@@ -1,9 +1,13 @@
 import { Job, UnrecoverableError } from 'bullmq'
-import { access, mkdir, constants } from 'node:fs/promises'
+import { access, mkdir, readdir, rm, constants } from 'node:fs/promises'
 import { join } from 'node:path'
 import logger from '@adonisjs/core/services/logger'
 import { QueueService } from '#services/queue_service'
-import { doResumableDownload, InsufficientDiskSpaceError } from '../utils/downloads.js'
+import {
+  doResumableDownload,
+  GatedContentAuthError,
+  InsufficientDiskSpaceError,
+} from '../utils/downloads.js'
 import {
   DRUG_MIRROR_MANIFEST_PATH,
   DRUG_MIRROR_PREFIX,
@@ -42,6 +46,11 @@ const DOWNLOAD_RETRY = {
   attempts: 12,
   backoff: { type: 'fixed' as const, delay: 11 * 60_000 },
 }
+/** The mirror has no openFDA-style limit to wait out, so retry like other downloads (RunDownloadJob). */
+const MIRROR_RETRY = {
+  attempts: 10,
+  backoff: { type: 'exponential' as const, delay: 30_000 },
+}
 const PART_PACING_MS = 2 * 60_000
 const SKIPPED_PART_PACING_MS = 60_000
 
@@ -57,6 +66,9 @@ const SKIPPED_PART_PACING_MS = 60_000
  * shape as openFDA's download.json.
  */
 const MIRROR_MANIFEST_TIMEOUT_MS = 15_000
+const MIRROR_AUTH_MESSAGE =
+  "Project NOMAD's drug data server rejected this install's credentials. " +
+  'Update NOMAD to the latest official release, then try again.'
 
 function drugMirror(): { base: string; headers: Record<string, string> } | null {
   const appKey = env.get('CREATOR_PACKS_APP_KEY')
@@ -75,7 +87,7 @@ function mirrorHeadersFor(url: string): Record<string, string> | undefined {
 async function fetchJsonOrExplainOffline(url: string, init?: RequestInit): Promise<unknown> {
   try {
     const resp = await fetch(url, init)
-    if (!resp.ok) throw new Error(`HTTP ${resp.status} from ${url}`)
+    if (!resp.ok) throw new Error(`HTTP ${resp.status} from ${url}`, { cause: resp.status })
     return await resp.json()
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
@@ -157,7 +169,7 @@ export class DownloadDrugDataJob {
         { autoChain, resourceMeta } satisfies DownloadDrugDataJobParams,
         {
           jobId: this.jobId,
-          ...DOWNLOAD_RETRY,
+          ...(drugMirror() ? MIRROR_RETRY : DOWNLOAD_RETRY),
           removeOnComplete: { count: 5 },
           removeOnFail: { count: 5 },
         }
@@ -213,6 +225,11 @@ export class DownloadDrugDataJob {
         `[DownloadDrugDataJob] Manifest: export_date=${manifest.export_date} ` +
           `total_records=${manifest.total_records} parts=${manifest.partitions.length}`
       )
+      // A partial from another export has the same name, and resuming it would splice two
+      // exports into a corrupt zip. A retry of this job on the same export keeps its partial.
+      if (params.manifest?.export_date !== manifest.export_date) {
+        await this.discardPartials()
+      }
     } else {
       manifest = params.manifest
     }
@@ -301,6 +318,10 @@ export class DownloadDrugDataJob {
       if (error instanceof InsufficientDiskSpaceError || error?.code === 'ENOSPC') {
         throw new UnrecoverableError(error.message)
       }
+      // The mirror rejecting our key is permanent. A 403 from openFDA is not ours to judge: retry it.
+      if (mirrorHeaders && error instanceof GatedContentAuthError) {
+        throw new UnrecoverableError(MIRROR_AUTH_MESSAGE)
+      }
       throw error
     })
     logger.info(`[DownloadDrugDataJob] Download complete: ${zipPath} (${partBytes} bytes)`)
@@ -330,7 +351,7 @@ export class DownloadDrugDataJob {
       }
 
       await queue.add(DownloadDrugDataJob.key, continuationParams, {
-        ...DOWNLOAD_RETRY,
+        ...(mirrorHeaders ? MIRROR_RETRY : DOWNLOAD_RETRY),
         // Stay under openFDA's request limit (see PART_PACING_MS). Our own mirror
         // needs no pacing.
         delay: mirrorHeaders ? 0 : alreadyOnDisk ? SKIPPED_PART_PACING_MS : PART_PACING_MS,
@@ -388,6 +409,12 @@ export class DownloadDrugDataJob {
     }
   }
 
+  private async discardPartials(): Promise<void> {
+    for (const name of await readdir(STORAGE_BASE)) {
+      if (name.endsWith('.tmp')) await rm(join(STORAGE_BASE, name), { force: true })
+    }
+  }
+
   private async fetchManifest(): Promise<DrugLabelManifest> {
     return DownloadDrugDataJob.fetchManifest()
   }
@@ -419,6 +446,11 @@ export class DownloadDrugDataJob {
     const json = await fetchJsonOrExplainOffline(url, {
       headers: mirror.headers,
       signal: AbortSignal.timeout(MIRROR_MANIFEST_TIMEOUT_MS),
+    }).catch((error) => {
+      if (error?.cause === 401 || error?.cause === 403) {
+        throw new UnrecoverableError(MIRROR_AUTH_MESSAGE)
+      }
+      throw error
     })
     return resolveMirrorManifest(parseDrugLabelManifest(json), mirror.base)
   }

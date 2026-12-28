@@ -6,12 +6,15 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { access, mkdir, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { test } from '@japa/runner'
 import { UnrecoverableError } from 'bullmq'
+import env from '#start/env'
 
 import { DownloadService } from '../../app/services/download_service.js'
 import { DrugReferenceService } from '../../app/services/drug_reference_service.js'
-import { DownloadDrugDataJob } from '../../app/jobs/download_drug_data_job.js'
+import { DownloadDrugDataJob, STORAGE_BASE } from '../../app/jobs/download_drug_data_job.js'
 import { QueueService } from '../../app/services/queue_service.js'
 
 type FakeJob = { id: string; data: Record<string, any>; finishedOn?: number; failedReason?: string }
@@ -40,10 +43,17 @@ test.group('drug download recovery', (group) => {
   const queues = QueueService.getInstance()
   const realGetQueue = queues.getQueue
   const realFetchManifest = DownloadDrugDataJob.fetchManifest
+  const realAppKey = env.get('CREATOR_PACKS_APP_KEY') ?? ''
+  const realWorkerBase = env.get('CREATOR_PACKS_WORKER_BASE') ?? ''
+
+  // Whether this build has a key must not depend on the developer's .env.
+  group.each.setup(() => env.set('CREATOR_PACKS_APP_KEY', ''))
 
   group.each.teardown(() => {
     queues.getQueue = realGetQueue
     DownloadDrugDataJob.fetchManifest = realFetchManifest
+    env.set('CREATOR_PACKS_APP_KEY', realAppKey)
+    env.set('CREATOR_PACKS_WORKER_BASE', realWorkerBase)
   })
 
   const useQueue = (jobs: Partial<Record<string, FakeJob[]>>) => {
@@ -108,6 +118,77 @@ test.group('drug download recovery', (group) => {
       )
     } finally {
       server.close()
+    }
+  })
+
+  test('a rejected mirror key fails for good, on the manifest and on a part', async () => {
+    const seen: Array<string | undefined> = []
+    const server = createServer((req, res) => {
+      seen.push(req.headers.authorization)
+      res.writeHead(401).end()
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    env.set('CREATOR_PACKS_APP_KEY', 'test-key')
+    env.set('CREATOR_PACKS_WORKER_BASE', base)
+    const run = (file: string) => {
+      const partition = { file, display_name: 'part', size_mb: '1' }
+      const job: any = {
+        data: { partIndex: 1, totalParts: 2, manifest: { partitions: [partition, partition] } },
+        updateData: async () => {},
+        updateProgress: async () => {},
+      }
+      return new DownloadDrugDataJob().handle(job)
+    }
+    try {
+      await assert.rejects(DownloadDrugDataJob.fetchManifest(), UnrecoverableError)
+      await assert.rejects(run(`${base}/openfda/drug-label/2026-01-01/p.zip`), UnrecoverableError)
+      assert.deepEqual(seen, ['Bearer test-key', 'Bearer test-key'])
+
+      // The same status from any other URL gets no key and stays retryable.
+      await assert.rejects(run(`${base}/other/p.zip`), (e) => !(e instanceof UnrecoverableError))
+      assert.equal(seen[2], undefined)
+    } finally {
+      server.close()
+    }
+  })
+
+  test('mirror downloads retry in seconds, openFDA downloads wait out its limit', async () => {
+    const queue = useQueue({})
+    await DownloadDrugDataJob.dispatch()
+    env.set('CREATOR_PACKS_APP_KEY', 'test-key')
+    await DownloadDrugDataJob.dispatch()
+    assert.deepEqual(
+      queue.added.map(({ opts }) => opts.backoff.delay),
+      [11 * 60_000, 30_000]
+    )
+  })
+
+  test('a partial from another export is discarded, one from this export is kept', async () => {
+    const partial = join(STORAGE_BASE, 'recovery-spec.zip.tmp')
+    DownloadDrugDataJob.fetchManifest = async () =>
+      ({
+        export_date: '2026-01-08',
+        total_records: 1,
+        partitions: [{ file: 'http://127.0.0.1:1/part.zip', display_name: 'part', size_mb: '1' }],
+      }) as any
+    const run = (exportDate: string) => {
+      const job: any = {
+        data: { manifest: { export_date: exportDate } },
+        updateData: async () => {},
+        updateProgress: async () => {},
+      }
+      return new DownloadDrugDataJob().handle(job)
+    }
+    await mkdir(STORAGE_BASE, { recursive: true })
+    await writeFile(partial, 'old bytes')
+    try {
+      await assert.rejects(run('2026-01-08'))
+      await access(partial)
+      await assert.rejects(run('2026-01-01'))
+      await assert.rejects(access(partial), /ENOENT/)
+    } finally {
+      await rm(partial, { force: true })
     }
   })
 
