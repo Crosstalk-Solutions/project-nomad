@@ -1,5 +1,14 @@
 # Release Notes
 
+## Unreleased
+
+### Features
+
+### Bug Fixes
+
+### Improvements
+- **Drug Reference**: download FDA drug labels from the Project NOMAD mirror on official builds, for much faster installs and less load on openFDA (#1817). Thanks @chriscrosstalk for the contribution!
+
 ## Version 1.36.1 - December 23, 2026
 
 ### Features
