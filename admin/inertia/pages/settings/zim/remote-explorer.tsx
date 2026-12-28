@@ -125,10 +125,7 @@ export default function ZimRemoteExplorer() {
     refetchOnWindowFocus: false,
   })
 
-  const { data: downloads, invalidate: invalidateDownloads } = useDownloads({
-    filetype: 'zim',
-    enabled: true,
-  })
+  const { data: downloads, invalidate: invalidateDownloads } = useDownloads({})
 
   // Fetch custom libraries
   const { data: customLibraries } = useQuery({
@@ -922,7 +919,8 @@ export default function ZimRemoteExplorer() {
               )}
             </div>
           )}
-          <ActiveDownloads filetype="zim" withHeader />
+          {/* Unfiltered: tiers on this page also install non-ZIM content (FDA drug data) */}
+          <ActiveDownloads withHeader />
 
           {/* Manage Custom Libraries Modal */}
           <StyledModal
