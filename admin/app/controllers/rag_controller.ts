@@ -7,7 +7,7 @@ import app from '@adonisjs/core/services/app'
 import { randomBytes } from 'node:crypto'
 import { sanitizeFilename } from '../utils/fs.js'
 import { basename } from 'node:path'
-import { deleteFileSchema, embedFileSchema, estimateBatchSchema, fileSourceSchema, getJobStatusSchema } from '#validators/rag'
+import { deleteFileSchema, embedFileSchema, estimateBatchSchema, fileSourceSchema, getJobStatusSchema, storageModeSchema, storageStatusSchema } from '#validators/rag'
 import logger from '@adonisjs/core/services/logger'
 import { sanitizeCollectionName } from '../../constants/kb_collections.js'
 
@@ -222,6 +222,39 @@ export default class RagController {
       message: `Cancelled ${result.cancelled} job${result.cancelled !== 1 ? 's' : ''}${result.filesDeleted > 0 ? `, deleted ${result.filesDeleted} file${result.filesDeleted !== 1 ? 's' : ''}` : ''}.`,
       ...result,
     })
+  }
+
+  /** Memory the knowledge base needs and how it is stored (`addChunks`: about to be indexed). */
+  public async storageStatus({ request, response }: HttpContext) {
+    const { addChunks } = await request.validateUsing(storageStatusSchema)
+    try {
+      return response.status(200).json(await this.ragService.getStorageStatus(addChunks ?? 0))
+    } catch (error) {
+      logger.error('[RAG] storage status failed:', error)
+      return response
+        .status(503)
+        .json({ error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  /** Switch to compact or full storage; Qdrant rebuilds in the background. */
+  public async setStorageMode({ request, response }: HttpContext) {
+    const { mode } = await request.validateUsing(storageModeSchema)
+    try {
+      await this.ragService.setStorageMode(mode)
+      return response.status(202).json({
+        mode,
+        message:
+          mode === 'compact'
+            ? 'Switching to compact storage. The knowledge base is rebuilt in the background; on a large library this takes hours, and searches stay slow until it finishes.'
+            : 'Switching back to full-precision storage. The knowledge base is rebuilt in the background.',
+      })
+    } catch (error) {
+      logger.error('[RAG] storage switch failed:', error)
+      return response
+        .status(503)
+        .json({ error: error instanceof Error ? error.message : String(error) })
+    }
   }
 
   public async policyPromptState({ response }: HttpContext) {

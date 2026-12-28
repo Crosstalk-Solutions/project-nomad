@@ -38,3 +38,15 @@ export const estimateBatchSchema = vine.compile(
       .maxLength(500),
   })
 )
+
+// Knowledge base storage (compact int8 vs full precision)
+export const storageStatusSchema = vine.compile(
+  vine.object({
+    addChunks: vine.number().min(0).max(1e10).optional(),
+  })
+)
+export const storageModeSchema = vine.compile(
+  vine.object({
+    mode: vine.enum(['compact', 'full'] as const),
+  })
+)
