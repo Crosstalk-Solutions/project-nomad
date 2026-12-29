@@ -49,6 +49,8 @@ export interface RowFact extends Source, Flags {
 export interface VectorFact extends Source, Flags {
   // alias is the observed vector source, which can be lossy.
   payload: 'early' | 'collection' | 'active' | 'unknown'
+  // Observed points and independently expected chunks in this source generation.
+  // Each expected chunk needs one point. Equal counts cannot prove completion.
   points: number | null
   chunks: number | null
   complete: boolean
@@ -90,6 +92,7 @@ export interface LegacyInventory {
 type Disposition =
   | 'reuse_candidate'
   | 'legacy_local_candidate'
+  | 'exclusion_preserved'
   | 'hold'
   | 'no_prior_ai'
   | 'unavailable'
@@ -177,7 +180,13 @@ function compareRecipe(required: IndexRecipe | null, built: IndexRecipe | null) 
 
 // This assesses a possible local index only. No grants, job descriptions or
 // credentials are accepted or produced.
-function assess(g: Group, input: LegacyInventory, complete: boolean, deleted: boolean) {
+function assess(
+  g: Group,
+  input: LegacyInventory,
+  complete: boolean,
+  deletedDocs: ReadonlySet<number>,
+  deletedPaths: ReadonlySet<string>
+) {
   const { file, rows, vectors, jobs } = g
   const row = rows[0]
   const vector = vectors[0]
@@ -199,10 +208,21 @@ function assess(g: Group, input: LegacyInventory, complete: boolean, deleted: bo
   }
   for (const v of vectors) {
     if (v.remnant) reasons.add(v.remnant)
-    if (v.active === null) reasons.add('active_unknown')
+    if (typeof v.active !== 'boolean') reasons.add('active_unknown')
   }
   if ([...rows, ...vectors].some((r) => r.active === false)) reasons.add('inactive')
   if (!file) reasons.add('unmapped')
+  // A tombstone follows the document. A path alone is a clue, never proof
+  // against an independently identified re-import at the same location.
+  const doc = current?.document
+  const deleted = doc !== undefined && deletedDocs.has(doc)
+  if (deleted || vectors.some((v) => v.built && deletedDocs.has(v.built.document))) {
+    reasons.add('evidence_after_tombstone')
+  }
+  if (doc === undefined && facts.some((f) => deletedPaths.has(key(f.root, f.alias)))) {
+    reasons.add('tombstoned_path')
+    if (file) g.ambiguous = true
+  }
   if (deleted && jobs.length) reasons.add('late_work')
   if (!complete) reasons.add('incomplete_inventory')
 
@@ -243,17 +263,29 @@ function assess(g: Group, input: LegacyInventory, complete: boolean, deleted: bo
   }
   if (row && row.state !== 'indexed') return result('conflict', 'state_drift')
   if (provider !== 'local') return result('hold', 'local_provider_unavailable')
-  if (
-    globalRag !== true ||
-    vector.active !== true ||
-    vector.collection === undefined ||
-    file.priorAccess !== 'allowed' ||
-    !file.exclusionsVerified ||
-    file.intent === 'off'
-  ) {
-    return result('hold', 'scope_unproven_or_denied')
-  }
   if (vector.payload === 'unknown') return result('hold', 'payload_unknown')
+  // Early payloads had neither field. Collection-era payloads had no active flag.
+  // null is an absent active observation, undefined an unobserved collection.
+  if (
+    (vector.payload === 'early' && vector.collection !== undefined) ||
+    (vector.payload !== 'active' && vector.active !== null)
+  ) {
+    return result('hold', 'flag_absent_in_payload')
+  }
+
+  // Ingestion intent alone cannot prove exclusion from retrieval. Global off
+  // must not resolve an otherwise unproven per-document scope.
+  const documentExcluded = vector.active === false || file.priorAccess === 'denied'
+  const excluded = globalRag === false || documentExcluded
+  if (
+    typeof vector.active !== 'boolean' ||
+    vector.collection === undefined ||
+    (file.priorAccess !== 'allowed' && file.priorAccess !== 'denied') ||
+    !file.exclusionsVerified ||
+    (!documentExcluded && file.intent === 'off')
+  ) {
+    return result('hold', 'scope_unproven')
+  }
   if (
     !vector.complete ||
     !vector.points ||
@@ -261,6 +293,7 @@ function assess(g: Group, input: LegacyInventory, complete: boolean, deleted: bo
     (file.origin === 'zim' && !vector.archiveComplete)
   )
     return result('hold', 'partial_index')
+  if (vector.points !== vector.chunks) return result('hold', 'count_mismatch')
   if (
     !current ||
     !built ||
@@ -276,8 +309,13 @@ function assess(g: Group, input: LegacyInventory, complete: boolean, deleted: bo
     return result('hold', 'revision_unproven')
   if (current.generation !== built.generation) return result('hold', 'stale_generation')
   const recipe = compareRecipe(current.recipe, built.recipe)
-  if (recipe === 'match') return result('reuse_candidate', 'verified_index')
-  if (recipe === 'unknown' && file.safeLegacyReader) {
+  // Preserve a verified exclusion only after checking the index independently.
+  // A restricted reader cannot resolve missing provenance for an excluded index.
+  if (excluded) {
+    if (recipe === 'match') return result('exclusion_preserved', 'exclusion_preserved')
+  } else if (recipe === 'match') {
+    return result('reuse_candidate', 'verified_index')
+  } else if (recipe === 'unknown' && file.safeLegacyReader) {
     return result('legacy_local_candidate', 'restricted_reader_verified')
   }
   return result('hold', recipe === 'unknown' ? 'recipe_unknown' : 'recipe_mismatch')
@@ -302,7 +340,7 @@ export function classifyLegacyInventory(input: LegacyInventory) {
   }
   if (
     settings.policy === 'unavailable' ||
-    settings.globalRag === null ||
+    typeof settings.globalRag !== 'boolean' ||
     settings.provider === 'unknown'
   )
     issues.push('settings_unavailable')
@@ -392,15 +430,7 @@ export function classifyLegacyInventory(input: LegacyInventory) {
   const deletedDocs = new Set(tombstones.map((t) => t.document))
   const deletedPaths = new Set(tombstones.map((t) => key(t.root, t.alias)))
   const records = matched
-    .map((g) => {
-      // A path alone cannot establish a deletion or resurrect a previous identity.
-      const doc = g.file?.current?.document
-      const deleted = doc !== undefined && deletedDocs.has(doc)
-      if (doc === undefined && g.file && deletedPaths.has(key(g.file.root, g.file.alias))) {
-        g.ambiguous = true
-      }
-      return assess(g, input, complete, deleted)
-    })
+    .map((g) => assess(g, input, complete, deletedDocs, deletedPaths))
     .sort((a, b) => {
       if (a.id !== b.id) return a.id - b.id
       // Keep even invalid, duplicated observations reproducible.
@@ -411,8 +441,18 @@ export function classifyLegacyInventory(input: LegacyInventory) {
 
   const unresolved = records.filter(
     (r) =>
-      r.observations.jobs.length > 0 || ['conflict', 'hold', 'unavailable'].includes(r.disposition)
+      r.observations.jobs.length > 0 ||
+      r.reasons.includes('evidence_after_tombstone') ||
+      r.reasons.includes('tombstoned_path') ||
+      ['conflict', 'hold', 'unavailable'].includes(r.disposition)
   )
+  const observedDocumentCandidates = records.filter(
+    (r) =>
+      r.observations.file !== null &&
+      r.origin === 'upload' &&
+      !repeated.has(r.id) &&
+      !['conflict', 'deleted'].includes(r.disposition)
+  ).length
   if (input.headroom !== 'sufficient') issues.push('headroom_' + input.headroom)
   return {
     schema: input.schema,
@@ -427,13 +467,8 @@ export function classifyLegacyInventory(input: LegacyInventory) {
     grantsCreated: 0,
     totals,
     confirmedDeleted: tombstones.map((t) => t.id).sort(numeric),
-    documentCandidates: records.filter(
-      (r) =>
-        r.observations.file !== null &&
-        r.origin === 'upload' &&
-        !repeated.has(r.id) &&
-        !['conflict', 'deleted'].includes(r.disposition)
-    ).length,
+    observedDocumentCandidates,
+    documentCandidates: complete ? observedDocumentCandidates : null,
     ambiguous: records.filter((r) => r.disposition === 'conflict').length,
     unmapped: records.filter((r) => r.observations.file === null).length,
     unresolved: unresolved.length,

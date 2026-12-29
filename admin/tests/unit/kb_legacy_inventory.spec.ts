@@ -62,11 +62,7 @@ test('U02 unknown recipe requires an affirmative restricted local proof', () => 
     'restricted_reader_verified'
   )
   for (const override of [{ exclusionsVerified: false }, { priorAccess: 'unknown' as const }]) {
-    check(
-      { ...input, files: store({ ...restricted, ...override }) },
-      'hold',
-      'scope_unproven_or_denied'
-    )
+    check({ ...input, files: store({ ...restricted, ...override }) }, 'hold', 'scope_unproven')
   }
   check(
     { ...input, files: store({ ...restricted, fingerprint: null }) },
@@ -96,22 +92,53 @@ test('U04 partial evidence stays held even with matching counts', () => {
   check(withVector({ points: 0, chunks: 0 }), 'hold', 'partial_index')
 })
 
+test('U04 claimed completeness cannot override missing, excess or zero points and chunks', () => {
+  for (const points of [1, 9]) {
+    check(withVector({ points, chunks: 3 }), 'hold', 'count_mismatch')
+  }
+  check(withVector({ points: 0 }), 'hold', 'partial_index')
+  check(withVector({ chunks: 0 }), 'hold', 'partial_index')
+  check(withVector({ points: null }), 'unavailable', 'incomplete_inventory')
+  check(withVector({ chunks: null }), 'unavailable', 'incomplete_inventory')
+  const restricted = file({ safeLegacyReader: true })
+  const input = withVector({ points: 1, built: { ...built, recipe: null } })
+  check({ ...input, files: store(restricted) }, 'hold', 'count_mismatch')
+})
+
 test('U05 indexed row without vectors is held without requeue', () => {
   check(inventory({ vectors: noVectors }), 'hold', 'vectors_missing')
 })
 
 test('U06 no row alone proves neither compatibility nor incompatibility', () => {
   check(inventory({ rows: noRows }), 'reuse_candidate', 'verified_index')
-  check(
-    { ...withVector({ built: undefined, payload: 'early' }), rows: noRows },
-    'hold',
-    'revision_unproven'
-  )
+  check({ ...withVector({ built: undefined }), rows: noRows }, 'hold', 'revision_unproven')
   check(
     { ...withVector({ active: null, payload: 'collection' }), rows: noRows },
     'hold',
     'active_unknown'
   )
+})
+
+test('U06 older payloads cannot supply active flags or inherit them from SQL', () => {
+  for (const payload of ['early', 'collection'] as const) {
+    check(withVector({ payload }), 'hold', 'flag_absent_in_payload')
+    const inactive = withVector({ payload, active: false })
+    check({ ...inactive, rows: store(row({ active: false })) }, 'hold', 'flag_absent_in_payload')
+  }
+  const early = withVector({ payload: 'early', active: null, collection: undefined })
+  check({ ...early, rows: noRows }, 'hold', 'active_unknown')
+  check(
+    { ...withVector({ payload: 'early', active: null }), rows: noRows },
+    'hold',
+    'flag_absent_in_payload'
+  )
+  check(
+    { ...withVector({ payload: 'early', built: undefined }), rows: noRows },
+    'hold',
+    'flag_absent_in_payload'
+  )
+  check({ ...withVector({ active: null }), rows: noRows }, 'hold', 'scope_unproven')
+  check({ ...withVector({ active: undefined }), rows: noRows }, 'hold', 'scope_unproven')
 })
 
 test('U07 disk only preserves unknown intent and makes no historical claim', () => {
@@ -296,24 +323,88 @@ test('P03 E01 remote or disabled AI cannot establish local reuse', () => {
   }
 })
 
-test('global off, prior denial, inactive or missing flags and SQL/vector drift', () => {
-  const settings = { ...inventory().settings, globalRag: false }
-  check(inventory({ settings }), 'hold', 'global_off')
-  check(inventory({ files: store(file({ priorAccess: 'denied' })) }), 'hold', 'prior_denial')
-  check(
-    { ...withVector({ active: false }), rows: store(row({ active: false })) },
-    'hold',
-    'inactive'
-  )
+const globalOff = { ...inventory().settings, globalRag: false }
+const inactive = { ...withVector({ active: false }), rows: store(row({ active: false })) }
+
+test('verified exclusions stay excluded without blocking an otherwise complete assessment', () => {
+  for (const [input, reason] of [
+    [inventory({ settings: globalOff }), 'global_off'],
+    [inventory({ files: store(file({ priorAccess: 'denied' })) }), 'prior_denial'],
+    [inactive, 'inactive'],
+  ] as const) {
+    const record = check(input, 'exclusion_preserved', reason)
+    assert.ok(record.reasons.includes('exclusion_preserved'))
+    const r = classify(input)
+    assert.equal(r.unresolved, 0)
+    assert.equal(r.readyToProceed, true)
+  }
+})
+
+test('unknown scope and SQL/vector contradictions cannot establish a preserved exclusion', () => {
+  for (const facts of [{ priorAccess: 'unknown' as const }, { exclusionsVerified: false }]) {
+    const files = store(file(facts))
+    check(inventory({ files }), 'hold', 'scope_unproven')
+    check(inventory({ files, settings: globalOff }), 'hold', 'scope_unproven')
+    check({ ...inactive, files }, 'hold', 'scope_unproven')
+  }
+  const files = store(file({ intent: 'off' }))
+  check(inventory({ files, settings: globalOff }), 'hold', 'scope_unproven')
   check(withVector({ active: false }), 'conflict', 'flag_drift')
   check(inventory({ rows: store(row({ active: false })) }), 'conflict', 'flag_drift')
   check(withVector({ collection: 'other' }), 'conflict', 'flag_drift')
   check(withVector({ active: null }), 'conflict', 'active_unknown')
-  check(
-    { ...withVector({ collection: undefined }), rows: noRows },
-    'hold',
-    'scope_unproven_or_denied'
-  )
+  check({ ...withVector({ collection: undefined }), rows: noRows }, 'hold', 'scope_unproven')
+})
+
+test('exclusions never hide independent identity, storage, lifecycle or index problems', () => {
+  for (const input of [inactive, inventory({ settings: globalOff })]) {
+    const v = input.vectors.pages[0].groups[0]
+    const changed = (overrides: Partial<VectorFact>) => ({
+      ...input,
+      vectors: pages([{ ...v, ...overrides }]),
+    })
+    check({ ...input, jobs: store(job()) }, 'hold', 'lifecycle_unresolved')
+    check(
+      { ...input, roots: [{ id: 1, state: 'unmounted' }] },
+      'unavailable',
+      'incomplete_inventory'
+    )
+    check({ ...input, vectors: noVectors }, 'hold', 'vectors_missing')
+    check(changed({ points: 1 }), 'hold', 'count_mismatch')
+    check(changed({ complete: false }), 'hold', 'partial_index')
+    check(changed({ built: { ...built, revision: 1 } }), 'hold', 'revision_unproven')
+    check(changed({ built: { ...built, generation: 3 } }), 'hold', 'stale_generation')
+    check(
+      changed({ built: { ...built, recipe: { ...built.recipe!, digest: 'other' } } }),
+      'hold',
+      'recipe_mismatch'
+    )
+    const missing = changed({ built: { ...built, recipe: null } })
+    check({ ...missing, files: store(file({ safeLegacyReader: true })) }, 'hold', 'recipe_unknown')
+    check(changed({ collection: 'other' }), 'conflict', 'flag_drift')
+    const low = classify({ ...input, headroom: 'insufficient' })
+    assert.equal(low.readyToProceed, false)
+    assert.ok(low.issues.includes('headroom_insufficient'))
+  }
+})
+
+test('E02 partial files or unavailable roots provide observed subtotals only', () => {
+  const second = file({ id: 5, alias: 'b', normalized: 'b', source: 'b', current: undefined })
+  const files = store(file(), second)
+  for (const input of [
+    inventory({ files: { ...files, status: 'truncated' } }),
+    inventory({ files, roots: [{ id: 1, state: 'unmounted' }] }),
+    inventory({ files, rows: { ...noRows, status: 'truncated' } }),
+  ]) {
+    const r = classify(input)
+    assert.equal(r.observedDocumentCandidates, 2)
+    assert.equal(r.documentCandidates, null)
+    assert.equal(r.readyToProceed, false)
+  }
+  const r = classify({ ...empty(), files: { ...noFiles, status: 'unavailable' } })
+  assert.equal(r.observedDocumentCandidates, 0)
+  assert.equal(r.documentCandidates, null)
+  assert.equal(classify(empty()).documentCandidates, 0)
 })
 
 test('E02 verified empty differs from unwalked, missing or unmounted storage', () => {
@@ -374,6 +465,53 @@ test('D01 no evidence is unobservable, explicit tombstone survives deliberate re
     'conflict',
     'ambiguous_alias'
   )
+})
+
+test('a job remains unresolved even for separately accounted system content', () => {
+  const origin = 'system'
+  const input = inventory({
+    files: store(file({ origin })),
+    rows: store(row({ origin })),
+    vectors: pages([vector({ origin })]),
+    jobs: store(job({ origin })),
+  })
+  const report = classify(input)
+  assert.equal(report.records[0].disposition, 'system')
+  assert.equal(report.unresolved, 1)
+  assert.equal(report.readyToProceed, false)
+})
+
+test('D01 surviving evidence stays unresolved without assuming a path proves identity', () => {
+  const tombstones = [deletion]
+  assert.equal(classify({ ...empty(), tombstones }).readyToProceed, true)
+  for (const input of [
+    inventory({ tombstones }),
+    { ...empty(), files: store(file()), tombstones },
+  ]) {
+    check(input, 'deleted', 'evidence_after_tombstone')
+    assert.equal(classify(input).unresolved, 1)
+    assert.equal(classify(input).readyToProceed, false)
+  }
+  const orphan = { ...empty(), tombstones }
+  check(
+    { ...orphan, vectors: pages([vector({ alias: 'other' })]) },
+    'hold',
+    'evidence_after_tombstone'
+  )
+  check({ ...orphan, jobs: store(job()) }, 'hold', 'tombstoned_path')
+  const stale = inventory({
+    files: store(file({ current: undefined, alias: 'new' })),
+    rows: noRows,
+    tombstones: [{ ...deletion, alias: 'old' }],
+  })
+  check(stale, 'hold', 'evidence_after_tombstone')
+  check({ ...orphan, rows: store(row()) }, 'hold', 'tombstoned_path')
+  const reimport = file({ current: { ...built, document: 20 } })
+  const reusedPath = inventory({ files: store(reimport), tombstones })
+  check(reusedPath, 'hold', 'evidence_after_tombstone')
+  const fresh = { ...reusedPath, vectors: pages([vector({ built: reimport.current })]) }
+  check(fresh, 'reuse_candidate', 'verified_index')
+  assert.equal(classify(fresh).readyToProceed, true)
 })
 
 test('D02 disk evidence alone cannot distinguish previous removal from never indexed', () => {
@@ -503,7 +641,7 @@ test('J02 repeated and permuted assessments preserve frozen inputs, counts, reas
 
 // Extra synthetic claims model an untrusted caller. They cannot change the
 // inventory or manufacture a grant. Actual retrieval enforcement is out of scope.
-test('stale revision, profile or generation cannot be rescued by a matching grant', () => {
+test('extra grant-shaped properties are ignored for stale revisions, profiles and generations', () => {
   for (const stale of [
     { ...built, revision: 1 },
     { ...built, generation: 3 },
@@ -519,7 +657,7 @@ test('stale revision, profile or generation cannot be rescued by a matching gran
   }
 })
 
-test('blank or unverified audiences, wrong operations and missing authority confer no access', () => {
+test('extra audience, operation and authority properties are ignored, without testing authorization', () => {
   const claim = { audience: 'a', verified: true, operation: 'ask', authorized: true }
   const evidence = withVector({ built: undefined })
   for (const change of [
@@ -584,6 +722,66 @@ test('multiple matches, origin conflicts and stale document IDs keep all indepen
   const result = classify({ ...empty(), files: store(file(), duplicate) })
   assert.equal(result.documentCandidates, 0)
   assert.equal(result.ambiguous, 2)
+})
+
+test('current and producing fingerprints must each agree with a nonblank file fingerprint', () => {
+  const stale = { ...built, fingerprint: 'old' }
+  check(withVector({ built: stale }), 'hold', 'revision_unproven')
+  check(inventory({ files: store(file({ current: stale })) }), 'hold', 'revision_unproven')
+  const blank = { ...built, fingerprint: ' ' }
+  const files = store(file({ current: blank, fingerprint: blank.fingerprint }))
+  check({ ...withVector({ built: blank }), files }, 'hold', 'revision_unproven')
+})
+
+test('identical recipes with an empty digest cannot prove compatibility', () => {
+  const current = { ...built, recipe: { ...built.recipe!, digest: '' } }
+  const files = store(file({ current }))
+  check({ ...withVector({ built: current }), files }, 'hold', 'recipe_mismatch')
+})
+
+test('raw collisions and each blank alias are ambiguous independent of other keys', () => {
+  const twin = file({
+    id: 5,
+    normalized: 'other',
+    source: 'other',
+    current: { ...built, document: 11 },
+  })
+  const r = classify({ ...empty(), files: store(file(), twin) })
+  assert.deepEqual(
+    r.records.map((item) => item.disposition),
+    ['conflict', 'conflict']
+  )
+  for (const field of ['alias', 'source', 'normalized']) {
+    const files = store(file({ [field]: '  ' }))
+    check({ ...empty(), files }, 'conflict', 'ambiguous_alias')
+  }
+})
+
+test('observations outside declared roots or with repeated IDs cannot inflate candidate totals', () => {
+  const outside = classify({ ...empty(), files: store(file({ root: 7 })) })
+  assert.ok(outside.issues.includes('root_unverified'))
+  assert.equal(outside.documentCandidates, null)
+  const repeated = classify(inventory({ rows: store(row({ id: 1 })) }))
+  assert.equal(repeated.observedDocumentCandidates, 0)
+  assert.equal(repeated.documentCandidates, null)
+  assert.ok(repeated.issues.includes('duplicate_observation'))
+})
+
+test('page metadata must reconcile even when group, point and chunk totals agree', () => {
+  const vectors = pages([vector()], [vector({ id: 5, alias: 'b' })])
+  for (const [pageCount, first, second] of [
+    [3, 1, 2],
+    [2, 1, 3],
+    [2, 0, 1],
+    [1, 1, 1],
+  ]) {
+    const numbered = vectors.pages.map((page, i) => ({ ...page, number: i ? second : first }))
+    const report = classify({ ...empty(), vectors: { ...vectors, pages: numbered, pageCount } })
+    assert.ok(report.issues.includes('page_gap_or_duplicate'))
+    assert.equal(report.totals.groups.observed, 2)
+    assert.equal(report.totals.groups.total, null)
+    assert.equal(report.readyToProceed, false)
+  }
 })
 
 test('settings and store failures leave precise diagnostic evidence', () => {

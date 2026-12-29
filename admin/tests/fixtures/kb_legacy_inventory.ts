@@ -7,6 +7,8 @@ import type {
   VectorFact,
 } from '../../app/utils/kb_legacy_inventory.js'
 
+// Positive defaults describe a hypothetical verified index. Legacy rows and paths
+// cannot establish prior access, exclusions, current/built identity or reader safety.
 // Every observation has its own token. No fixture reads files or captures a clock.
 const shape: IndexRecipe = {
   model: 'm1',
