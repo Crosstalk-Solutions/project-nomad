@@ -156,9 +156,134 @@ export function snapToLadder(tokens: number): number {
 const KV_BYTES_PER_ELEMENT = 2
 
 /**
+ * How a model's KV cache is laid out, per layer, from its GGUF metadata.
+ *
+ * Three kinds of layer show up in the models NOMAD runs:
+ *   - full attention: caches every token in the window, so its cost grows with
+ *     the context. This is the only kind most models have.
+ *   - sliding window (Gemma 3, Gemma 4): caches at most the last `sliding_window`
+ *     tokens, so past that its cost is fixed however large the window gets (#1446).
+ *   - no cache at all: the linear-attention layers of hybrid models such as
+ *     qwen3.5, listed with 0 KV heads or skipped by `full_attention_interval`
+ *     (#1406), and the trailing layers of Gemma 4 E2B/E4B that share an earlier
+ *     layer's cache (`shared_kv_layers`).
+ */
+type KvLayout = {
+  /** Bytes each extra token of context costs, summed over the full-attention layers. */
+  perTokenBytes: number
+  /** Bytes the sliding-window layers hold once their window is full. */
+  slidingWindowBytes: number
+}
+
+/**
+ * Gemma 3 GGUFs give `sliding_window` but no per-layer pattern: the layout lives
+ * in the inference code, where every 6th layer is global and the other five are
+ * local. Gemma 4 writes the pattern into the file as `sliding_window_pattern`.
+ */
+const IMPLIED_GLOBAL_LAYER_INTERVAL: Record<string, number> = { gemma3: 6 }
+
+function readModelInfo(modelInfo: unknown): Map<string, any> | undefined {
+  if (!modelInfo) return undefined
+  const entries: [string, any][] =
+    modelInfo instanceof Map
+      ? [...modelInfo.entries()]
+      : typeof modelInfo === 'object'
+        ? Object.entries(modelInfo as Record<string, any>)
+        : []
+  return entries.length > 0 ? new Map(entries) : undefined
+}
+
+function computeKvLayout(modelInfo: unknown): KvLayout | undefined {
+  const info = readModelInfo(modelInfo)
+  if (!info) return undefined
+
+  const arch = info.get('general.architecture')
+  if (typeof arch !== 'string') return undefined
+  const num = (suffix: string): number | undefined => {
+    const value = info.get(`${arch}.${suffix}`)
+    return typeof value === 'number' && value > 0 ? value : undefined
+  }
+
+  const layers = num('block_count')
+  if (!layers) return undefined
+
+  // KV heads per layer, 0 where a layer keeps no cache. Hybrid models either list
+  // head_count_kv per layer (qwen3.5:122b, Gemma 4) or give a scalar plus
+  // full_attention_interval, where only every Nth layer is full attention.
+  let kvHeads: number[]
+  const perLayer = info.get(`${arch}.attention.head_count_kv`)
+  if (
+    Array.isArray(perLayer) &&
+    perLayer.length === layers &&
+    perLayer.every(isNonNegative)
+  ) {
+    kvHeads = [...perLayer]
+  } else {
+    // Grouped-query attention means KV heads are usually far fewer than attention
+    // heads; using head_count here would overestimate cost several-fold.
+    const heads = num('attention.head_count_kv') ?? num('attention.head_count')
+    if (!heads) return undefined
+    const interval = num('full_attention_interval')
+    kvHeads = Array.from({ length: layers }, (_, i) =>
+      !interval || (i + 1) % interval === 0 ? heads : 0
+    )
+  }
+
+  // Gemma 4's small models (E2B/E4B) end with shared_kv_layers layers that reuse
+  // the cache of an earlier layer and keep none of their own.
+  const sharedKvLayers = num('attention.shared_kv_layers')
+  if (sharedKvLayers && sharedKvLayers < layers) {
+    for (let i = layers - sharedKvLayers; i < layers; i++) kvHeads[i] = 0
+  }
+
+  // Which layers attend over a sliding window. Without a pattern (or a known one)
+  // every layer is charged as full attention: an overestimate, never an OOM.
+  const slidingWindow = num('attention.sliding_window')
+  let sliding: boolean[] = new Array(layers).fill(false)
+  if (slidingWindow) {
+    const pattern = info.get(`${arch}.attention.sliding_window_pattern`)
+    const globalInterval = IMPLIED_GLOBAL_LAYER_INTERVAL[arch]
+    if (Array.isArray(pattern) && pattern.length === layers && pattern.every(isBoolean)) {
+      sliding = pattern
+    } else if (globalInterval) {
+      sliding = Array.from({ length: layers }, (_, i) => (i + 1) % globalInterval !== 0)
+    }
+  }
+
+  // Bytes of K plus V per KV head. Prefer explicit lengths; otherwise derive
+  // head_dim from the embedding width and the attention head count. Gemma gives
+  // its sliding-window layers a narrower head (key_length_swa).
+  let keyLength = num('attention.key_length')
+  if (!keyLength) {
+    const embedding = num('embedding_length')
+    const heads = num('attention.head_count')
+    if (embedding && heads) keyLength = embedding / heads
+  }
+  if (!keyLength) return undefined
+  const valueLength = num('attention.value_length') ?? keyLength
+  const keyLengthSwa = num('attention.key_length_swa') ?? keyLength
+  const valueLengthSwa = num('attention.value_length_swa') ?? valueLength
+  const fullHeadBytes = (keyLength + valueLength) * KV_BYTES_PER_ELEMENT
+  const slidingHeadBytes = (keyLengthSwa + valueLengthSwa) * KV_BYTES_PER_ELEMENT
+
+  let perTokenBytes = 0
+  let slidingWindowBytes = 0
+  for (let i = 0; i < layers; i++) {
+    if (sliding[i]) slidingWindowBytes += kvHeads[i] * slidingHeadBytes * slidingWindow!
+    else perTokenBytes += kvHeads[i] * fullHeadBytes
+  }
+  if (perTokenBytes === 0 && slidingWindowBytes === 0) return undefined
+  return { perTokenBytes, slidingWindowBytes }
+}
+
+/**
  * Exact KV-cache cost per token, from the model's own GGUF metadata.
  *
  *     2 (K and V) x layers x kv_heads x head_dim x bytes_per_element
+ *
+ * where layers counts only the full-attention layers: those are the ones whose
+ * cache grows with the context. Sliding-window layers are a fixed cost, from
+ * `computeSlidingWindowKvBytes`.
  *
  * For llama3:8b that is 2 x 32 x 8 x 128 x 2 = 128 KiB per token, so an 8k
  * window costs 1 GiB — which is why "just set num_ctx high" is not free advice
@@ -169,40 +294,47 @@ const KV_BYTES_PER_ELEMENT = 2
  * to `estimateKvBytesPerToken`.
  */
 export function computeKvBytesPerToken(modelInfo: unknown): number | undefined {
-  if (!modelInfo) return undefined
-  const entries: [string, any][] =
-    modelInfo instanceof Map
-      ? [...modelInfo.entries()]
-      : typeof modelInfo === 'object'
-        ? Object.entries(modelInfo as Record<string, any>)
-        : []
-  if (entries.length === 0) return undefined
-  const info = new Map(entries)
+  return computeKvLayout(modelInfo)?.perTokenBytes
+}
 
-  const arch = info.get('general.architecture')
-  if (typeof arch !== 'string') return undefined
-  const num = (suffix: string): number | undefined => {
-    const value = info.get(`${arch}.${suffix}`)
-    return typeof value === 'number' && value > 0 ? value : undefined
-  }
+/**
+ * Bytes the sliding-window layers' KV cache holds once full, which does not grow
+ * with the context window. 0 for models without sliding-window attention, or
+ * when the metadata can't say which layers use it (they are then costed per
+ * token by `computeKvBytesPerToken` instead).
+ */
+export function computeSlidingWindowKvBytes(modelInfo: unknown): number {
+  return computeKvLayout(modelInfo)?.slidingWindowBytes ?? 0
+}
 
-  const layers = num('block_count')
-  // Grouped-query attention means KV heads are usually far fewer than attention
-  // heads; using head_count here would overestimate cost several-fold.
-  const kvHeads = num('attention.head_count_kv') ?? num('attention.head_count')
-  if (!layers || !kvHeads) return undefined
+function isNonNegative(value: unknown): value is number {
+  return typeof value === 'number' && value >= 0
+}
 
-  // Prefer explicit key/value lengths; otherwise derive head_dim from the
-  // embedding width and the attention head count.
-  let headDim = num('attention.key_length')
-  if (!headDim) {
-    const embedding = num('embedding_length')
-    const heads = num('attention.head_count')
-    if (embedding && heads) headDim = embedding / heads
-  }
-  if (!headDim) return undefined
+function isBoolean(value: unknown): value is boolean {
+  return typeof value === 'boolean'
+}
 
-  return 2 * layers * kvHeads * headDim * KV_BYTES_PER_ELEMENT
+/**
+ * The model_info keys holding per-layer arrays that /api/show left out.
+ *
+ * Without `verbose`, Ollama before 0.34.1 (including the 0.33.3 NOMAD installs)
+ * returns every metadata array as null, and later versions return arrays past
+ * 1024 entries as []. Two such arrays decide what the KV cache costs: a hybrid
+ * model's per-layer head_count_kv, and Gemma 4's sliding_window_pattern. When
+ * either is withheld the caller has to ask again with `verbose`.
+ */
+export function withheldKvLayoutKeys(modelInfo: unknown): string[] {
+  if (!modelInfo || typeof modelInfo !== 'object') return []
+  const info = modelInfo as Record<string, unknown>
+  const arch = info['general.architecture']
+  if (typeof arch !== 'string') return []
+  return [`${arch}.attention.head_count_kv`, `${arch}.attention.sliding_window_pattern`].filter(
+    (key) => {
+      const value = info[key]
+      return value === null || (Array.isArray(value) && value.length === 0)
+    }
+  )
 }
 
 /**
@@ -238,6 +370,11 @@ export type ContextWindowInputs = {
   availableBytes?: number
   /** On-disk size of the weights, in bytes — they occupy the same pool. */
   modelBytes?: number
+  /**
+   * KV cache that does not grow with the window: the sliding-window layers of
+   * Gemma-style models, once their window is full (#1446).
+   */
+  kvFixedBytes?: number
   /**
    * User choice from `ai.contextWindow`. Against a known memory budget it only
    * ever lowers the result. When the budget is unknown (`availableBytes`
@@ -284,7 +421,10 @@ export function resolveContextWindow(inputs: ContextWindowInputs): ContextWindow
 
   let affordableTokens: number | undefined
   if (inputs.availableBytes && inputs.availableBytes > 0 && inputs.kvBytesPerToken > 0) {
-    const forKv = inputs.availableBytes * MEMORY_SAFETY_FRACTION - (inputs.modelBytes ?? 0)
+    const forKv =
+      inputs.availableBytes * MEMORY_SAFETY_FRACTION -
+      (inputs.modelBytes ?? 0) -
+      (inputs.kvFixedBytes ?? 0)
     affordableTokens = Math.max(0, Math.floor(forKv / inputs.kvBytesPerToken))
     ceilings.push({ value: affordableTokens, source: 'memory' })
   } else if (
