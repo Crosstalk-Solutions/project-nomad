@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## Version 1.37.0 - December 29, 2026
 
 ### Features
 
