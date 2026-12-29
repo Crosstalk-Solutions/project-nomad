@@ -168,7 +168,10 @@ export function Tile({
           'grid h-full gap-x-3.5 gap-y-1 rounded-xl transition-all hover:-translate-y-px',
           slim
             ? 'grid-cols-[auto_1fr] items-center px-3.5 py-3 pr-12'
-            : classNames('grid-cols-[auto_1fr] content-start p-[18px] pb-10', big ? 'min-h-[150px]' : 'min-h-[120px]'),
+            : classNames(
+                'grid-cols-[auto_1fr] content-start p-[18px] pb-10',
+                big ? 'min-h-[150px]' : 'min-h-[120px]'
+              ),
           v.tile,
           linkColor && `${linkColor.border} ${linkColor.bg}`
         )}
@@ -183,16 +186,28 @@ export function Tile({
         >
           {item.renderIcon(slim ? 'size-5' : 'size-[26px]')}
         </span>
-        <h3 className={classNames('m-0 font-semibold leading-tight', slim ? 'text-[15px]' : big ? 'text-[19px]' : 'text-[17px]')}>
+        <h3
+          className={classNames(
+            'm-0 font-semibold leading-tight',
+            slim ? 'text-[15px]' : big ? 'text-[19px]' : 'text-[17px]'
+          )}
+        >
           {item.label}
         </h3>
         {!slim && item.poweredBy && (
-          <span className={classNames('text-xs', variant === 'fill' ? 'text-white/80' : 'text-text-secondary')}>
+          <span
+            className={classNames(
+              'text-xs',
+              variant === 'fill' ? 'text-white/80' : 'text-text-secondary'
+            )}
+          >
             Powered by {item.poweredBy}
           </span>
         )}
         {!slim && item.description && (
-          <p className={classNames('m-0 mt-1 text-[13.5px] leading-snug', v.text)}>{item.description}</p>
+          <p className={classNames('m-0 mt-1 text-[13.5px] leading-snug', v.text)}>
+            {item.description}
+          </p>
         )}
       </ItemLink>
 
@@ -270,7 +285,11 @@ function TileControls({
       <div
         className={classNames(
           'absolute flex items-center gap-0.5',
-          variant === 'app' ? 'right-1 top-1' : variant === 'slim' ? 'right-2 top-1/2 -translate-y-1/2' : 'bottom-2 right-2',
+          variant === 'app'
+            ? 'right-1 top-1'
+            : variant === 'slim'
+              ? 'right-2 top-1/2 -translate-y-1/2'
+              : 'bottom-2 right-2',
           variant === 'app' ? 'text-text-secondary' : tone
         )}
       >

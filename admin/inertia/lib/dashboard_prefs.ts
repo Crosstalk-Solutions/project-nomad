@@ -55,13 +55,19 @@ export function parseDashboardPrefs(raw: unknown): DashboardPrefs {
   return {
     layout: LAYOUTS.includes(value.layout) ? value.layout : d.layout,
     pinned: Array.isArray(value.pinned)
-      ? [...new Set<string>(value.pinned.filter((p: unknown) => typeof p === 'string'))].slice(0, MAX_PINS)
+      ? [...new Set<string>(value.pinned.filter((p: unknown) => typeof p === 'string'))].slice(
+          0,
+          MAX_PINS
+        )
       : d.pinned,
     widgets,
     sidebar: {
       enabled:
         typeof value.sidebar?.enabled === 'boolean' ? value.sidebar.enabled : d.sidebar.enabled,
-      side: value.sidebar?.side === 'left' || value.sidebar?.side === 'right' ? value.sidebar.side : d.sidebar.side,
+      side:
+        value.sidebar?.side === 'left' || value.sidebar?.side === 'right'
+          ? value.sidebar.side
+          : d.sidebar.side,
     },
     clock24h: typeof value.clock24h === 'boolean' ? value.clock24h : d.clock24h,
   }

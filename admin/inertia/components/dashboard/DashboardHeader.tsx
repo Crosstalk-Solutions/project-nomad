@@ -55,7 +55,10 @@ export default function DashboardHeader({
         )}
         {prefs.widgets.clock && (
           <span className="hidden sm:inline-block">
-            <ClockWidget h24={prefs.clock24h} onChange={(clock24h) => update((p) => ({ ...p, clock24h }))} />
+            <ClockWidget
+              h24={prefs.clock24h}
+              onChange={(clock24h) => update((p) => ({ ...p, clock24h }))}
+            />
           </span>
         )}
         <WidgetsMenu prefs={prefs} update={update} />

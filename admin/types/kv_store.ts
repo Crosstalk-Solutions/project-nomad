@@ -54,7 +54,7 @@ export const KV_STORE_SCHEMA = {
   // GUI 2.0 dashboard preferences as one JSON object: layout, pinned apps, header
   // widgets, sidebar and clock format. One row so the dashboard reads and writes it
   // in a single call. Unset means the defaults in inertia/lib/dashboard_prefs.ts.
-  'ui.dashboard':               'string',
+  'ui.dashboard': 'string',
   // Reverse-proxy / local-DNS override for the Settings sidebar's "Service Logs &
   // Metrics" entry. Dozzle is a management-compose container, not a `services` row,
   // so the per-app `custom_url` column (#991) has nothing to attach to and the link

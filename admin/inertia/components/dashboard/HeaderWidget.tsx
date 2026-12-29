@@ -92,7 +92,13 @@ export function HeaderWidget({
   )
 }
 
-export function PopoverTitle({ icon, children }: { icon?: React.ReactNode; children: React.ReactNode }) {
+export function PopoverTitle({
+  icon,
+  children,
+}: {
+  icon?: React.ReactNode
+  children: React.ReactNode
+}) {
   return (
     <h4 className="m-0 flex items-center gap-2 text-sm font-semibold text-text-primary">
       {icon}
@@ -105,7 +111,10 @@ export function Meter({ percent, warn }: { percent: number; warn?: boolean }) {
   return (
     <div className="h-1.5 overflow-hidden rounded-full bg-desert-green-lighter">
       <div
-        className={classNames('h-full rounded-full', warn ? 'bg-desert-orange-light' : 'bg-desert-green-foreground')}
+        className={classNames(
+          'h-full rounded-full',
+          warn ? 'bg-desert-orange-light' : 'bg-desert-green-foreground'
+        )}
         style={{ width: `${Math.max(0, Math.min(100, percent))}%` }}
       />
     </div>

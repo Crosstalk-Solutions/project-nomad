@@ -169,7 +169,10 @@ export function jobTitle(job: DownloadJobWithProgress) {
 
 export function jobPercent(job: DownloadJobWithProgress) {
   if ((job.totalBytes ?? 0) > 0) {
-    return Math.min(100, Math.round(((job.downloadedBytes ?? 0) / (job.totalBytes as number)) * 100))
+    return Math.min(
+      100,
+      Math.round(((job.downloadedBytes ?? 0) / (job.totalBytes as number)) * 100)
+    )
   }
   return Math.min(100, Math.max(0, Math.round(job.progress || 0)))
 }
@@ -207,7 +210,10 @@ export function DownloadRow({ job, compact }: { job: DownloadJobWithProgress; co
       <Meter percent={pct} warn={failed} />
       {!compact && (
         <div className={classNames(metaClass, 'truncate')}>
-          {[SOURCE_LABELS[job.filetype] ?? 'Download', failed ? job.failedReason : job.statusMessage ?? sizeText]
+          {[
+            SOURCE_LABELS[job.filetype] ?? 'Download',
+            failed ? job.failedReason : (job.statusMessage ?? sizeText),
+          ]
             .filter(Boolean)
             .join(' · ')}
         </div>
@@ -218,7 +224,14 @@ export function DownloadRow({ job, compact }: { job: DownloadJobWithProgress; co
 
 export function AllDownloadsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   return (
-    <StyledModal open={open} title="Downloads" onClose={onClose} cancelText="Close" onCancel={onClose} large>
+    <StyledModal
+      open={open}
+      title="Downloads"
+      onClose={onClose}
+      cancelText="Close"
+      onCancel={onClose}
+      large
+    >
       <div className="max-h-[60vh] overflow-y-auto pr-1 text-left">
         <ActiveDownloads />
       </div>
@@ -236,7 +249,11 @@ export function DownloadsWidget() {
     <>
       <HeaderWidget
         id="downloads"
-        label={count ? `Downloads and activity, ${count} ${count === 1 ? 'job' : 'jobs'}` : 'Downloads and activity, nothing running'}
+        label={
+          count
+            ? `Downloads and activity, ${count} ${count === 1 ? 'job' : 'jobs'}`
+            : 'Downloads and activity, nothing running'
+        }
         buttonClassName="!w-10 !px-0 justify-center"
         button={<IconDownload size={18} />}
         badge={
@@ -309,11 +326,16 @@ export function StorageWidget() {
           <IconDatabase size={18} />
           <span className="hidden w-11 gap-[3px] md:grid" aria-hidden>
             {volumes.map((v) => (
-              <span key={v.name} className="block h-1 overflow-hidden rounded-sm bg-desert-green-lighter">
+              <span
+                key={v.name}
+                className="block h-1 overflow-hidden rounded-sm bg-desert-green-lighter"
+              >
                 <span
                   className={classNames(
                     'block h-full',
-                    v.percent >= STORAGE_WARN_PERCENT ? 'bg-desert-orange-light' : 'bg-desert-green-foreground'
+                    v.percent >= STORAGE_WARN_PERCENT
+                      ? 'bg-desert-orange-light'
+                      : 'bg-desert-green-foreground'
                   )}
                   style={{ width: `${v.percent}%` }}
                 />
@@ -406,7 +428,12 @@ export function ClockWidget({ h24, onChange }: { h24: boolean; onChange: (h24: b
       <div>
         <div className="text-3xl font-semibold leading-tight tabular-nums">{time}</div>
         <div className={metaClass}>
-          {now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}
+          {now.toLocaleDateString([], {
+            weekday: 'long',
+            month: 'long',
+            day: 'numeric',
+            year: 'numeric',
+          })}
         </div>
       </div>
       <div className="flex items-center justify-between gap-3 text-sm">
@@ -427,8 +454,8 @@ export function ClockWidget({ h24, onChange }: { h24: boolean; onChange: (h24: b
       </div>
       <hr className="border-border-subtle" />
       <p className="m-0 text-xs text-text-secondary">
-        Shows the time zone of the device you&rsquo;re viewing on. A NOMAD time zone setting is coming
-        in Settings and Easy Setup.
+        Shows the time zone of the device you&rsquo;re viewing on. A NOMAD time zone setting is
+        coming in Settings and Easy Setup.
       </p>
     </HeaderWidget>
   )

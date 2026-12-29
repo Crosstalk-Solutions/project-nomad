@@ -78,7 +78,14 @@ export function getStorageVolumes(info: SystemInformationResponse | undefined): 
 
 function describeDevice(model: string | undefined, tran: string | undefined, bytes: number) {
   const size = formatSize(bytes)
-  const kind = tran === 'nvme' ? 'NVMe' : tran === 'usb' ? 'USB drive' : tran === 'sata' ? 'SATA drive' : 'drive'
+  const kind =
+    tran === 'nvme'
+      ? 'NVMe'
+      : tran === 'usb'
+        ? 'USB drive'
+        : tran === 'sata'
+          ? 'SATA drive'
+          : 'drive'
   const cleanModel = (model || '').trim()
   return cleanModel ? `${size} ${kind} (${cleanModel})` : `${size} ${kind}`
 }

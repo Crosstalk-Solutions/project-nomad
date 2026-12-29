@@ -190,8 +190,9 @@ export default function Home(props: {
 
   // "Search all books" bar (#1519). Shown unless the user hid it; waiting for the
   // setting avoids flashing the bar for users who did. A failed read shows it.
-  const { data: librarySearchSetting, isLoading: librarySearchSettingLoading } =
-    useSystemSetting({ key: 'ui.librarySearchEnabled' })
+  const { data: librarySearchSetting, isLoading: librarySearchSettingLoading } = useSystemSetting({
+    key: 'ui.librarySearchEnabled',
+  })
   const showLibrarySearch =
     !librarySearchSettingLoading && String(librarySearchSetting?.value) !== 'false'
   const [confirmHideSearch, setConfirmHideSearch] = useState(false)
@@ -404,7 +405,9 @@ export default function Home(props: {
         </section>
         <section className="grid gap-3">
           <SectionHeading title="Manage this NOMAD" />
-          <div className={gridSmClass}>{byGroup('manage').map((item) => tileFor(item, 'slim'))}</div>
+          <div className={gridSmClass}>
+            {byGroup('manage').map((item) => tileFor(item, 'slim'))}
+          </div>
         </section>
       </>
     )
@@ -512,10 +515,15 @@ export default function Home(props: {
         <div
           className={classNames(
             'grid items-start gap-6',
-            sidebarOn && (sidebarLeft ? 'lg:grid-cols-[300px_minmax(0,1fr)]' : 'lg:grid-cols-[minmax(0,1fr)_300px]')
+            sidebarOn &&
+              (sidebarLeft
+                ? 'lg:grid-cols-[300px_minmax(0,1fr)]'
+                : 'lg:grid-cols-[minmax(0,1fr)_300px]')
           )}
         >
-          <div className={classNames('grid min-w-0 gap-6', sidebarLeft && 'lg:order-2')}>{layoutBody}</div>
+          <div className={classNames('grid min-w-0 gap-6', sidebarLeft && 'lg:order-2')}>
+            {layoutBody}
+          </div>
           {sidebarOn && (
             <div className={classNames(sidebarLeft && 'lg:order-1')}>
               <DashboardSidebar h24={prefs.clock24h} />
@@ -548,8 +556,8 @@ export default function Home(props: {
         cancelText="Cancel"
       >
         <p className="text-text-secondary">
-          Are you sure you want to hide the search bar? It can be turned back on at any time
-          in Settings &rarr; Content Manager.
+          Are you sure you want to hide the search bar? It can be turned back on at any time in
+          Settings &rarr; Content Manager.
         </p>
       </StyledModal>
     </AppLayout>

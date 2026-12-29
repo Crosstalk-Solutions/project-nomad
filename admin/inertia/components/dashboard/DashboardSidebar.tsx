@@ -16,7 +16,8 @@ import {
   useStorageVolumes,
 } from './HeaderWidgets'
 
-const panelClass = 'grid grid-cols-[minmax(0,1fr)] gap-3 rounded-xl border border-border-default bg-surface-primary p-4'
+const panelClass =
+  'grid grid-cols-[minmax(0,1fr)] gap-3 rounded-xl border border-border-default bg-surface-primary p-4'
 const panelTitle = 'm-0 text-[13px] font-semibold uppercase tracking-[0.08em] text-text-secondary'
 const meta = 'font-mono text-xs text-text-secondary tabular-nums'
 
@@ -43,7 +44,11 @@ export default function DashboardSidebar({ h24 }: { h24: boolean }) {
         <div className="flex justify-between gap-2 text-sm">
           <span>Internet</span>
           <span className={classNames(meta, status === 'offline' && '!text-desert-orange-dark')}>
-            {status === 'offline' ? 'Not connected' : status === 'checking' ? 'Checking' : 'Connected'}
+            {status === 'offline'
+              ? 'Not connected'
+              : status === 'checking'
+                ? 'Checking'
+                : 'Connected'}
           </span>
         </div>
         <div className="flex justify-between gap-2 text-sm">
@@ -62,7 +67,9 @@ export default function DashboardSidebar({ h24 }: { h24: boolean }) {
             className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg bg-desert-green px-3 text-sm font-semibold text-white hover:bg-btn-green-hover"
           >
             <IconDownload size={16} />
-            {updateInfo.latestVersion ? `Update to v${updateInfo.latestVersion}` : 'Update available'}
+            {updateInfo.latestVersion
+              ? `Update to v${updateInfo.latestVersion}`
+              : 'Update available'}
           </Link>
         )}
       </section>
