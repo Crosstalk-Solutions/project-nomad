@@ -1,5 +1,5 @@
 {
-  "spec_version": "2026-08-02",
+  "spec_version": "2026-12-25",
   "options": [
     {
       "id": "none",
@@ -21,9 +21,9 @@
       "id": "top-nopic",
       "name": "Popular Articles",
       "description": "Top articles without images. Good balance of content and size.",
-      "size_mb": 2239,
-      "url": "https://download.kiwix.org/zim/wikipedia/wikipedia_en_top_nopic_2026-06.zim",
-      "version": "2026-06"
+      "size_mb": 3467,
+      "url": "https://download.kiwix.org/zim/wikipedia/wikipedia_en_top_nopic_2026-12.zim",
+      "version": "2026-12"
     },
     {
       "id": "all-mini",
