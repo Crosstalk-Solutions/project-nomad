@@ -80,3 +80,28 @@ test('Manual: browse_only → skip (same as Always)', () => {
 test('omitted policy defaults to Always (unset KV preserves legacy behavior)', () => {
   assert.deepEqual(decideScanAction(null, false), { kind: 'dispatch', createStateRow: true })
 })
+
+test('all 24 scan decisions and the omitted policy, including seen unsettled rows', () => {
+  const skip = { kind: 'skip' }
+  const backfill = { kind: 'backfill_indexed' }
+  const create = { kind: 'dispatch', createStateRow: true }
+  const queue = { kind: 'dispatch', createStateRow: false }
+  const pending = { kind: 'create_pending' }
+
+  // Columns are Always unseen/seen, then Manual unseen/seen.
+  for (const [state, a0, a1, m0, m1] of [
+    [null, create, backfill, pending, backfill],
+    ['indexed', queue, skip, queue, skip],
+    ['pending_decision', queue, queue, skip, skip],
+    ['browse_only', skip, skip, skip, skip],
+    ['failed', skip, skip, skip, skip],
+    ['stalled', skip, skip, skip, skip],
+  ] as const) {
+    const row = state === null ? null : { state }
+    for (const seen of [false, true]) {
+      assert.deepEqual(decideScanAction(row, seen, 'Always'), seen ? a1 : a0)
+      assert.deepEqual(decideScanAction(row, seen, 'Manual'), seen ? m1 : m0)
+      assert.deepEqual(decideScanAction(row, seen), seen ? a1 : a0)
+    }
+  }
+})
