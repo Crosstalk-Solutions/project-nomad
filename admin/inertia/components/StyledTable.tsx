@@ -115,7 +115,7 @@ function StyledTable<T extends { [key: string]: any }>({
             data.map((record, recordIdx) => {
               const isExpanded = expandable && isRowExpanded(record, recordIdx)
               return (
-                <React.Fragment key={record.id || recordIdx}>
+                <React.Fragment key={record.id || record.source || recordIdx}>
                   <tr
                     data-index={'index' in record ? record.index : recordIdx}
                     onClick={() => onRowClick?.(record)}
