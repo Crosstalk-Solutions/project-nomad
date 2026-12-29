@@ -38,6 +38,8 @@ export type TileVariant = 'fill' | 'card' | 'slim' | 'link'
 export type TileActions = {
   pinned: boolean
   onTogglePin: () => void
+  /** False while the saved dashboard settings are loading or could not be read. */
+  canEdit: boolean
   offline: boolean
   /** Pinned row only: move this pin earlier or later. */
   onMove?: (direction: -1 | 1) => void
@@ -75,11 +77,13 @@ function PinButton({
   item,
   pinned,
   onToggle,
+  disabled,
   className,
 }: {
   item: DashboardItem
   pinned: boolean
   onToggle: () => void
+  disabled?: boolean
   className?: string
 }) {
   const Icon = pinned ? IconPinFilled : IconPin
@@ -87,11 +91,12 @@ function PinButton({
     <button
       type="button"
       onClick={onToggle}
+      disabled={disabled}
       aria-pressed={pinned}
       aria-label={`${pinned ? 'Unpin' : 'Pin'} ${item.label}`}
-      title={pinned ? 'Unpin' : 'Pin to top'}
+      title={disabled ? NOT_LOADED_TITLE : pinned ? 'Unpin' : 'Pin to top'}
       className={classNames(
-        'grid h-8 w-8 place-items-center rounded-lg transition-opacity cursor-pointer hover:bg-current/15',
+        'grid h-8 w-8 place-items-center rounded-lg transition-opacity cursor-pointer hover:bg-current/15 disabled:cursor-not-allowed disabled:hover:bg-transparent',
         pinned
           ? 'opacity-100'
           : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-75',
@@ -103,22 +108,46 @@ function PinButton({
   )
 }
 
+const NOT_LOADED_TITLE = 'Your saved dashboard settings are still loading'
+
+// The two badges are independent: a tile can be the suggested starting point and
+// need the internet at the same time, and the offline reason must not be hidden by
+// the other badge or by the Internet widget being switched off.
+const startHereClass =
+  'rounded-full bg-badge-accent px-2 py-0.5 text-[11px] font-bold text-badge-accent-text'
+const needsInternetClass =
+  'rounded-full border border-desert-orange/40 bg-desert-sand px-2 py-0.5 text-[11px] font-semibold text-desert-orange-foreground'
+
+const showsStartHere = (item: DashboardItem) => Boolean(item.highlight)
+const showsNeedsInternet = (item: DashboardItem, offline: boolean) =>
+  Boolean(item.needsInternet && offline)
+
+/**
+ * Full-size tiles: "Start here" sits top right, "Needs internet" bottom left in the
+ * strip the tile keeps clear for its controls, so neither covers the other or the pin.
+ */
 function Badges({ item, offline }: { item: DashboardItem; offline: boolean }) {
-  if (item.highlight) {
-    return (
-      <span className="absolute right-2.5 top-2.5 rounded-full bg-desert-orange-light px-2 py-0.5 text-[11px] font-bold text-white">
-        Start here
-      </span>
-    )
-  }
-  if (item.needsInternet && offline) {
-    return (
-      <span className="absolute right-2.5 top-2.5 rounded-full border border-desert-orange/40 bg-desert-sand px-2 py-0.5 text-[11px] font-semibold text-desert-orange-dark">
-        Needs internet
-      </span>
-    )
-  }
-  return null
+  return (
+    <>
+      {showsStartHere(item) && (
+        <span
+          className={classNames('pointer-events-none absolute right-2.5 top-2.5', startHereClass)}
+        >
+          Start here
+        </span>
+      )}
+      {showsNeedsInternet(item, offline) && (
+        <span
+          className={classNames(
+            'pointer-events-none absolute bottom-2.5 left-[18px]',
+            needsInternetClass
+          )}
+        >
+          Needs internet
+        </span>
+      )}
+    </>
+  )
 }
 
 const variantClasses: Record<TileVariant, { tile: string; chip: string; text: string }> = {
@@ -186,14 +215,25 @@ export function Tile({
         >
           {item.renderIcon(slim ? 'size-5' : 'size-[26px]')}
         </span>
-        <h3
-          className={classNames(
-            'm-0 font-semibold leading-tight',
-            slim ? 'text-[15px]' : big ? 'text-[19px]' : 'text-[17px]'
-          )}
-        >
-          {item.label}
-        </h3>
+        {slim ? (
+          // Slim tiles have no spare corner, so the badges sit in line after the name.
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <h3 className="m-0 text-[15px] font-semibold leading-tight">{item.label}</h3>
+            {showsStartHere(item) && <span className={startHereClass}>Start here</span>}
+            {showsNeedsInternet(item, actions.offline) && (
+              <span className={needsInternetClass}>Needs internet</span>
+            )}
+          </span>
+        ) : (
+          <h3
+            className={classNames(
+              'm-0 font-semibold leading-tight',
+              big ? 'text-[19px]' : 'text-[17px]'
+            )}
+          >
+            {item.label}
+          </h3>
+        )}
         {!slim && item.poweredBy && (
           <span
             className={classNames(
@@ -219,7 +259,7 @@ export function Tile({
           <IconExternalLink size={14} />
         </span>
       )}
-      <Badges item={item} offline={actions.offline} />
+      {!slim && <Badges item={item} offline={actions.offline} />}
       <TileControls item={item} actions={actions} variant={variant} />
     </div>
   )
@@ -261,7 +301,14 @@ function TileControls({
   return (
     <>
       {item.linkTile && actions.onEditLink && (
-        <div className="absolute right-2 top-2 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+        <div
+          className={classNames(
+            'absolute flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100',
+            // Launcher icons carry the pin in the top right corner, so the link
+            // controls take the top left there. Other tiles pin at the bottom.
+            variant === 'app' ? 'left-1 top-1' : 'right-2 top-2'
+          )}
+        >
           <button
             type="button"
             onClick={actions.onEditLink}
@@ -297,7 +344,7 @@ function TileControls({
           <>
             <button
               type="button"
-              disabled={actions.isFirst}
+              disabled={actions.isFirst || !actions.canEdit}
               onClick={() => actions.onMove?.(-1)}
               aria-label={`Move ${item.label} earlier`}
               title="Move earlier"
@@ -307,7 +354,7 @@ function TileControls({
             </button>
             <button
               type="button"
-              disabled={actions.isLast}
+              disabled={actions.isLast || !actions.canEdit}
               onClick={() => actions.onMove?.(1)}
               aria-label={`Move ${item.label} later`}
               title="Move later"
@@ -321,6 +368,7 @@ function TileControls({
           item={item}
           pinned={actions.pinned}
           onToggle={actions.onTogglePin}
+          disabled={!actions.canEdit}
           className={variant === 'app' ? '!h-7 !w-7' : ''}
         />
       </div>
@@ -351,13 +399,15 @@ export function AppIcon({ item, actions }: { item: DashboardItem; actions: TileA
           {item.highlight && (
             <span
               title="Start here"
-              className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full border-2 border-desert-sand bg-desert-orange-light"
+              className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full border-2 border-desert-sand bg-badge-accent"
             />
           )}
         </span>
         <span>{item.label}</span>
         {item.needsInternet && actions.offline && (
-          <span className="text-[11px] font-normal text-desert-orange-dark">Needs internet</span>
+          <span className="text-[11px] font-normal text-desert-orange-foreground">
+            Needs internet
+          </span>
         )}
       </ItemLink>
       <TileControls item={item} actions={actions} variant="app" />
@@ -398,10 +448,10 @@ export function AddLinkTile({ onClick, compact }: { onClick: () => void; compact
 export function SectionHeading({ title, note }: { title: string; note?: string }) {
   return (
     <div className="flex items-baseline gap-2.5">
-      <h2 className="m-0 text-[13px] font-semibold uppercase tracking-[0.09em] text-text-secondary">
+      <h2 className="m-0 text-[13px] font-semibold uppercase tracking-[0.09em] text-desert-stone-dark">
         {title}
       </h2>
-      {note && <span className="font-mono text-xs text-text-muted">{note}</span>}
+      {note && <span className="font-mono text-xs text-desert-stone-dark">{note}</span>}
       <span className="h-px flex-1 self-center bg-border-default" />
     </div>
   )

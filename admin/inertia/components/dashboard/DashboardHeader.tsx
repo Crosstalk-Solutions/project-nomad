@@ -19,9 +19,12 @@ import {
 export default function DashboardHeader({
   prefs,
   update,
+  canEdit,
 }: {
   prefs: DashboardPrefs
   update: (change: (p: DashboardPrefs) => DashboardPrefs) => void
+  /** False while the stored preferences are loading or could not be read. */
+  canEdit: boolean
 }) {
   const { appVersion } = usePage().props as unknown as UsePageProps
   const { data: info } = useSystemInfo({})
@@ -39,7 +42,7 @@ export default function DashboardHeader({
           <b className="whitespace-nowrap text-2xl font-bold leading-tight text-desert-green-foreground lg:text-[26px]">
             Command Center
           </b>
-          <small className="truncate font-mono text-xs text-text-secondary">
+          <small className="truncate font-mono text-xs text-desert-stone-dark">
             {hostname ? `${hostname} · ` : ''}v{appVersion}
           </small>
         </span>
@@ -57,11 +60,12 @@ export default function DashboardHeader({
           <span className="hidden sm:inline-block">
             <ClockWidget
               h24={prefs.clock24h}
+              canEdit={canEdit}
               onChange={(clock24h) => update((p) => ({ ...p, clock24h }))}
             />
           </span>
         )}
-        <WidgetsMenu prefs={prefs} update={update} />
+        <WidgetsMenu prefs={prefs} update={update} canEdit={canEdit} />
         <ThemeButton />
       </WidgetTray>
     </header>

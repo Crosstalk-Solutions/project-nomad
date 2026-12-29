@@ -30,6 +30,7 @@ import StyledModal from '~/components/StyledModal'
 import { useState } from 'react'
 import classNames from 'classnames'
 import { useDashboardPrefs } from '~/hooks/useDashboardPrefs'
+import { addPin, MAX_PINNED_APPS, missingPins, movePin, removePin } from '~/lib/dashboard_prefs'
 import DashboardHeader from '~/components/dashboard/DashboardHeader'
 import DashboardSidebar from '~/components/dashboard/DashboardSidebar'
 import { useInternetCheck } from '~/components/dashboard/HeaderWidgets'
@@ -136,6 +137,9 @@ const LIBRARY_SERVICES = new Set<string>([
 
 const OFFLINE_NOTICE_KEY = 'nomad:offlineNoticeDismissed'
 
+const noticeButtonClass =
+  'inline-flex min-h-9 items-center rounded-lg border border-border-default bg-surface-primary px-3 text-sm font-semibold hover:bg-surface-secondary cursor-pointer'
+
 export default function Home(props: {
   system: {
     services: ServiceSlim[]
@@ -148,7 +152,17 @@ export default function Home(props: {
   const rerunBanner = useBenchmarkRerunBanner()
   const queryClient = useQueryClient()
   const { aiAssistantName } = usePage<{ aiAssistantName: string }>().props
-  const { prefs, update, togglePin, movePin } = useDashboardPrefs()
+  const {
+    prefs,
+    update,
+    canEdit,
+    status: prefsStatus,
+    saveFailed: prefsSaveFailed,
+    retry: retryPrefs,
+    dismissSaveFailed,
+  } = useDashboardPrefs()
+  // Set when a pin is refused because the limit is reached; nothing is dropped.
+  const [pinLimitHit, setPinLimitHit] = useState(false)
   const { status: internetStatus, checkAgain, checking } = useInternetCheck()
   const offline = internetStatus === 'offline'
 
@@ -294,6 +308,28 @@ export default function Home(props: {
   const pinnedItems = prefs.pinned
     .map((id) => items.find((item) => item.id === id))
     .filter((item): item is DashboardItem => Boolean(item))
+  // Pins are kept for apps that are not installed right now, so the stored list can
+  // be longer than the row on screen. Reordering and the limit message work from what
+  // is visible (see the pin helpers in lib/dashboard_prefs.ts).
+  const visibleIds = new Set(items.map((item) => item.id))
+  const unusedPins = missingPins(prefs.pinned, visibleIds)
+
+  const togglePin = (id: string) => {
+    if (prefs.pinned.includes(id)) {
+      setPinLimitHit(false)
+      update((p) => ({ ...p, pinned: removePin(p.pinned, id) }))
+      return
+    }
+    if (addPin(prefs.pinned, id).outcome === 'full') {
+      setPinLimitHit(true)
+      return
+    }
+    update((p) => ({ ...p, pinned: addPin(p.pinned, id).pinned }))
+  }
+  const removeUnusedPins = () => {
+    setPinLimitHit(false)
+    update((p) => ({ ...p, pinned: p.pinned.filter((id) => visibleIds.has(id)) }))
+  }
 
   // "Search all books" (#1519) searches through kiwix-serve, so it is offered only once the
   // Information Library is installed, and targets the same link as its tile (custom URL
@@ -311,16 +347,19 @@ export default function Home(props: {
   // ---- Tile helpers ----------------------------------------------------------
   const actionsFor = (item: DashboardItem, inPinnedRow = false): TileActions => {
     const tile = item.linkTile
-    const index = prefs.pinned.indexOf(item.id)
+    // Position among the pins on screen, which is the order the arrows change.
+    const index = pinnedItems.findIndex((pinned) => pinned.id === item.id)
     return {
-      pinned: index >= 0,
+      pinned: prefs.pinned.includes(item.id),
       onTogglePin: () => togglePin(item.id),
+      canEdit,
       offline,
       ...(inPinnedRow
         ? {
-            onMove: (direction: -1 | 1) => movePin(item.id, direction),
+            onMove: (direction: -1 | 1) =>
+              update((p) => ({ ...p, pinned: movePin(p.pinned, item.id, direction, visibleIds) })),
             isFirst: index === 0,
-            isLast: index === prefs.pinned.length - 1,
+            isLast: index === pinnedItems.length - 1,
           }
         : {}),
       ...(tile && !inPinnedRow
@@ -447,7 +486,7 @@ export default function Home(props: {
   const sidebarLeft = sidebarOn && prefs.sidebar.side === 'left'
 
   return (
-    <AppLayout header={<DashboardHeader prefs={prefs} update={update} />}>
+    <AppLayout header={<DashboardHeader prefs={prefs} update={update} canEdit={canEdit} />}>
       <Head title="Command Center" />
       <div className="grid gap-5 px-3.5 py-4 sm:px-6 sm:py-5">
         {offline && !offlineDismissed && (
@@ -473,6 +512,59 @@ export default function Home(props: {
               className="absolute right-1.5 top-1.5 grid h-8 w-8 place-items-center rounded-lg text-text-secondary hover:bg-current/10 cursor-pointer"
             >
               <IconX size={18} />
+            </button>
+          </div>
+        )}
+        {prefsStatus === 'unavailable' && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center gap-3 rounded-xl border border-border-default bg-surface-primary px-3.5 py-2.5 text-sm"
+          >
+            <div className="min-w-0 flex-1 basis-52">
+              <b>Your saved dashboard settings couldn&rsquo;t be loaded.</b> The standard layout is
+              showing, and pins and layout changes are off until they load, so nothing you saved is
+              replaced.
+            </div>
+            <button type="button" onClick={() => retryPrefs()} className={noticeButtonClass}>
+              Try again
+            </button>
+          </div>
+        )}
+        {prefsSaveFailed && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center gap-3 rounded-xl border border-desert-red/50 bg-surface-primary px-3.5 py-2.5 text-sm"
+          >
+            <div className="min-w-0 flex-1 basis-52">
+              <b>That change couldn&rsquo;t be saved.</b> The dashboard is showing what is stored on
+              this NOMAD.
+            </div>
+            <button type="button" onClick={dismissSaveFailed} className={noticeButtonClass}>
+              Dismiss
+            </button>
+          </div>
+        )}
+        {pinLimitHit && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center gap-3 rounded-xl border border-border-default bg-surface-primary px-3.5 py-2.5 text-sm"
+          >
+            <div className="min-w-0 flex-1 basis-52">
+              <b>You can pin up to {MAX_PINNED_APPS} apps.</b> Unpin one to make room.
+              {unusedPins.length > 0 &&
+                ` ${unusedPins.length} of your pins ${unusedPins.length === 1 ? 'is for an app that isn’t' : 'are for apps that aren’t'} installed right now.`}
+            </div>
+            {unusedPins.length > 0 && (
+              <button type="button" onClick={removeUnusedPins} className={noticeButtonClass}>
+                Remove {unusedPins.length === 1 ? 'that pin' : 'those pins'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setPinLimitHit(false)}
+              className={noticeButtonClass}
+            >
+              Dismiss
             </button>
           </div>
         )}

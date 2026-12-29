@@ -20,7 +20,16 @@ import { useSystemInfo } from '~/hooks/useSystemInfo'
 import { useThemeContext } from '~/providers/ThemeProvider'
 import type { DownloadJobWithProgress } from '../../../types/downloads'
 import type { DashboardPrefs, DashboardLayout, HeaderWidgetKey } from '~/lib/dashboard_prefs'
+import {
+  downloadListState,
+  downloadPercent,
+  downloadSizeText,
+  downloadSourceLabel,
+  sortDownloads,
+  type DownloadListState,
+} from '~/lib/download_progress'
 import { formatSize, getStorageVolumes, STORAGE_WARN_PERCENT } from '~/lib/storage_volumes'
+import { formatBytes } from '~/lib/util'
 import StyledModal from '~/components/StyledModal'
 import ActiveDownloads from '~/components/ActiveDownloads'
 import {
@@ -71,7 +80,7 @@ export function InternetWidget({ h24 }: { h24: boolean }) {
       label={`Internet: ${label}`}
       buttonClassName={classNames(
         status === 'offline' &&
-          '!border-desert-orange/60 !bg-desert-orange/10 !text-desert-orange-dark'
+          '!border-desert-orange/60 !bg-desert-orange/10 !text-desert-orange-foreground'
       )}
       button={
         <>
@@ -153,52 +162,40 @@ export function InternetWidget({ h24 }: { h24: boolean }) {
 
 const DOWNLOADS_CAP = 5
 
-const SOURCE_LABELS: Record<string, string> = {
-  zim: 'Information Library',
-  map: 'Maps',
-  pmtiles: 'Maps',
-  model: 'AI model',
-  dataset: 'Drug Reference data',
-}
-
 export function jobTitle(job: DownloadJobWithProgress) {
   if (job.title) return job.title
   const file = (job.filepath || job.url || '').split(/[\\/]/).pop() || 'Download'
   return file
 }
 
-export function jobPercent(job: DownloadJobWithProgress) {
-  if ((job.totalBytes ?? 0) > 0) {
-    return Math.min(
-      100,
-      Math.round(((job.downloadedBytes ?? 0) / (job.totalBytes as number)) * 100)
-    )
-  }
-  return Math.min(100, Math.max(0, Math.round(job.progress || 0)))
+/**
+ * The job list sorted for display, plus what the list can honestly say about itself
+ * (still loading, could not be read, or really empty). See lib/download_progress.ts.
+ */
+export function useSortedDownloads(): {
+  jobs: DownloadJobWithProgress[]
+  listState: DownloadListState
+} {
+  const { data, isError } = useDownloads({})
+  return useMemo(
+    () => ({ jobs: sortDownloads(data ?? []), listState: downloadListState({ data, isError }) }),
+    [data, isError]
+  )
 }
 
-/** Running and queued jobs, most progress first (decided 2026-11-09). Failed jobs go last. */
-export function useSortedDownloads() {
-  const { data } = useDownloads({})
-  return useMemo(() => {
-    const jobs = data ?? []
-    return [...jobs].sort((a, b) => {
-      const af = a.status === 'failed' ? 1 : 0
-      const bf = b.status === 'failed' ? 1 : 0
-      if (af !== bf) return af - bf
-      return jobPercent(b) - jobPercent(a)
-    })
-  }, [data])
+/** The line shown in place of the rows when there are none to show. */
+export function downloadsEmptyText(listState: DownloadListState) {
+  if (listState === 'loading') return 'Checking for downloads…'
+  if (listState === 'unavailable')
+    return 'The download list can’t be read right now. NOMAD will keep trying.'
+  return 'Nothing is downloading. Content, maps and AI models you add show their progress here.'
 }
 
 export function DownloadRow({ job, compact }: { job: DownloadJobWithProgress; compact?: boolean }) {
-  const pct = jobPercent(job)
+  const pct = downloadPercent(job)
   const failed = job.status === 'failed'
   const waiting = job.status === 'waiting' || job.status === 'delayed'
-  const sizeText =
-    (job.totalBytes ?? 0) > 0
-      ? `${formatSize(job.downloadedBytes ?? 0)} of ${formatSize(job.totalBytes as number)}`
-      : null
+  const sizeText = downloadSizeText(job, (bytes) => formatBytes(bytes, 1))
   return (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5">
       <div className="flex justify-between gap-2 text-sm font-semibold">
@@ -211,7 +208,7 @@ export function DownloadRow({ job, compact }: { job: DownloadJobWithProgress; co
       {!compact && (
         <div className={classNames(metaClass, 'truncate')}>
           {[
-            SOURCE_LABELS[job.filetype] ?? 'Download',
+            downloadSourceLabel(job.filetype),
             failed ? job.failedReason : (job.statusMessage ?? sizeText),
           ]
             .filter(Boolean)
@@ -240,20 +237,24 @@ export function AllDownloadsModal({ open, onClose }: { open: boolean; onClose: (
 }
 
 export function DownloadsWidget() {
-  const jobs = useSortedDownloads()
+  const { jobs, listState } = useSortedDownloads()
   const [modalOpen, setModalOpen] = useState(false)
   const active = jobs.filter((j) => j.status !== 'failed').length
   const failed = jobs.length - active
   const count = jobs.length
+  const summary =
+    count > 0
+      ? `${count} ${count === 1 ? 'job' : 'jobs'}`
+      : listState === 'loading'
+        ? 'checking'
+        : listState === 'unavailable'
+          ? 'list unavailable'
+          : 'nothing running'
   return (
     <>
       <HeaderWidget
         id="downloads"
-        label={
-          count
-            ? `Downloads and activity, ${count} ${count === 1 ? 'job' : 'jobs'}`
-            : 'Downloads and activity, nothing running'
-        }
+        label={`Downloads and activity, ${summary}`}
         buttonClassName="!w-10 !px-0 justify-center"
         button={<IconDownload size={18} />}
         badge={
@@ -261,8 +262,10 @@ export function DownloadsWidget() {
             <span
               aria-hidden
               className={classNames(
-                'pointer-events-none absolute -right-1.5 -top-1.5 grid h-[18px] min-w-[18px] place-items-center rounded-full px-1 font-mono text-[11px] font-bold text-white',
-                failed > 0 && active === 0 ? 'bg-desert-red' : 'bg-desert-orange-light'
+                'pointer-events-none absolute -right-1.5 -top-1.5 grid h-[18px] min-w-[18px] place-items-center rounded-full px-1 font-mono text-[11px] font-bold',
+                failed > 0 && active === 0
+                  ? 'bg-desert-red text-white'
+                  : 'bg-badge-accent text-badge-accent-text'
               )}
             >
               {count}
@@ -272,11 +275,14 @@ export function DownloadsWidget() {
       >
         <PopoverTitle icon={<IconDownload size={18} />}>Downloads and activity</PopoverTitle>
         {count === 0 ? (
-          <p className="m-0 text-sm text-text-secondary">
-            Nothing is downloading. Content, maps and AI models you add show their progress here.
-          </p>
+          <p className="m-0 text-sm text-text-secondary">{downloadsEmptyText(listState)}</p>
         ) : (
           jobs.slice(0, DOWNLOADS_CAP).map((job) => <DownloadRow key={job.jobId} job={job} />)
+        )}
+        {listState === 'stale' && (
+          <p className="m-0 text-xs text-text-secondary">
+            The list can&rsquo;t be refreshed right now. This is the last one that loaded.
+          </p>
         )}
         {count > 0 && (
           <>
@@ -371,7 +377,7 @@ export function StorageWidget() {
         href="/settings/system"
         className="inline-flex min-h-9 items-center justify-center rounded-lg border border-border-default px-3 text-sm font-semibold hover:bg-surface-secondary"
       >
-        Manage storage
+        View storage details
       </Link>
     </HeaderWidget>
   )
@@ -411,7 +417,15 @@ export function timeZoneName(d: Date) {
   }
 }
 
-export function ClockWidget({ h24, onChange }: { h24: boolean; onChange: (h24: boolean) => void }) {
+export function ClockWidget({
+  h24,
+  onChange,
+  canEdit = true,
+}: {
+  h24: boolean
+  onChange: (h24: boolean) => void
+  canEdit?: boolean
+}) {
   const now = useNow()
   const time = formatShortTime(now, h24)
   return (
@@ -445,6 +459,7 @@ export function ClockWidget({ h24, onChange }: { h24: boolean; onChange: (h24: b
         <Segmented
           label="Clock format"
           value={h24 ? '24' : '12'}
+          disabled={!canEdit}
           options={[
             { value: '12', label: '12-hour' },
             { value: '24', label: '24-hour' },
@@ -454,8 +469,7 @@ export function ClockWidget({ h24, onChange }: { h24: boolean; onChange: (h24: b
       </div>
       <hr className="border-border-subtle" />
       <p className="m-0 text-xs text-text-secondary">
-        Shows the time zone of the device you&rsquo;re viewing on. A NOMAD time zone setting is
-        coming in Settings and Easy Setup.
+        Shows the time zone of the device you&rsquo;re viewing on.
       </p>
     </HeaderWidget>
   )
@@ -472,14 +486,17 @@ const WIDGET_ROWS: { key: HeaderWidgetKey; label: string }[] = [
   { key: 'clock', label: 'Clock' },
 ]
 
-const h5Class = 'm-0 text-[11px] font-semibold uppercase tracking-[0.08em] text-text-muted'
+const h5Class = 'm-0 text-[11px] font-semibold uppercase tracking-[0.08em] text-text-secondary'
 
 export function WidgetsMenu({
   prefs,
   update,
+  canEdit = true,
 }: {
   prefs: DashboardPrefs
   update: (change: (p: DashboardPrefs) => DashboardPrefs) => void
+  /** False while the stored preferences are loading or could not be read. */
+  canEdit?: boolean
 }) {
   return (
     <HeaderWidget
@@ -490,6 +507,11 @@ export function WidgetsMenu({
       button={<IconLayoutDashboard size={18} />}
     >
       <PopoverTitle icon={<IconLayoutDashboard size={18} />}>Widgets</PopoverTitle>
+      {!canEdit && (
+        <p className="m-0 text-xs text-text-secondary">
+          These switches turn on once your saved dashboard settings have loaded.
+        </p>
+      )}
       <h5 className={h5Class}>Header</h5>
       {WIDGET_ROWS.map(({ key, label }) => (
         <div key={key} className="grid gap-1">
@@ -498,6 +520,7 @@ export function WidgetsMenu({
             <Switch
               label={label}
               checked={prefs.widgets[key]}
+              disabled={!canEdit}
               onChange={(on) => update((p) => ({ ...p, widgets: { ...p.widgets, [key]: on } }))}
             />
           </div>
@@ -515,6 +538,7 @@ export function WidgetsMenu({
         <Switch
           label="Show sidebar widgets"
           checked={prefs.sidebar.enabled}
+          disabled={!canEdit}
           onChange={(on) => update((p) => ({ ...p, sidebar: { ...p.sidebar, enabled: on } }))}
         />
       </div>
@@ -523,7 +547,7 @@ export function WidgetsMenu({
         <Segmented
           label="Sidebar side"
           value={prefs.sidebar.side}
-          disabled={!prefs.sidebar.enabled}
+          disabled={!canEdit || !prefs.sidebar.enabled}
           options={[
             { value: 'left', label: 'Left' },
             { value: 'right', label: 'Right' },
@@ -540,6 +564,7 @@ export function WidgetsMenu({
         <Segmented<DashboardLayout>
           label="Dashboard layout"
           value={prefs.layout}
+          disabled={!canEdit}
           options={[
             { value: 'grid', label: 'Grid' },
             { value: 'grouped', label: 'Grouped' },

@@ -10,6 +10,7 @@ import {
   AllDownloadsModal,
   browserTimeZone,
   DownloadRow,
+  downloadsEmptyText,
   useInternetCheck,
   useNow,
   useSortedDownloads,
@@ -26,7 +27,7 @@ export default function DashboardSidebar({ h24 }: { h24: boolean }) {
   const { appVersion } = usePage().props as unknown as UsePageProps
   const { status } = useInternetCheck()
   const { volumes, info } = useStorageVolumes()
-  const jobs = useSortedDownloads()
+  const { jobs, listState } = useSortedDownloads()
   const updateInfo = useUpdateAvailable()
   const now = useNow()
   const [modalOpen, setModalOpen] = useState(false)
@@ -43,7 +44,9 @@ export default function DashboardSidebar({ h24 }: { h24: boolean }) {
         )}
         <div className="flex justify-between gap-2 text-sm">
           <span>Internet</span>
-          <span className={classNames(meta, status === 'offline' && '!text-desert-orange-dark')}>
+          <span
+            className={classNames(meta, status === 'offline' && '!text-desert-orange-foreground')}
+          >
             {status === 'offline'
               ? 'Not connected'
               : status === 'checking'
@@ -92,7 +95,11 @@ export default function DashboardSidebar({ h24 }: { h24: boolean }) {
       <section className={panelClass}>
         <h3 className={panelTitle}>Activity</h3>
         {jobs.length === 0 ? (
-          <p className="m-0 text-sm text-text-secondary">Nothing is downloading right now.</p>
+          <p className="m-0 text-sm text-text-secondary">
+            {listState === 'empty'
+              ? 'Nothing is downloading right now.'
+              : downloadsEmptyText(listState)}
+          </p>
         ) : (
           <>
             {jobs.slice(0, 5).map((job) => (
