@@ -62,3 +62,12 @@ test('old indexed but Qdrant currently down → qdrant_not_running (step 5, defe
 test('replacement + installed + old indexed + running → reindex (step 3)', () => {
   assert.equal(decideContentReindex(input()), 'reindex')
 })
+
+test('replacement checks installation and prior state before availability', () => {
+  for (const qdrantRunning of [false, true]) {
+    const offline = input({ qdrantRunning, qdrantInstalled: false, oldFileWasIndexed: false })
+    assert.equal(decideContentReindex(offline), 'qdrant_not_installed')
+    assert.equal(decideContentReindex({ ...offline, qdrantInstalled: true }), 'old_not_indexed')
+    assert.equal(decideContentReindex({ ...offline, isReplacement: false }), 'not_a_replacement')
+  }
+})

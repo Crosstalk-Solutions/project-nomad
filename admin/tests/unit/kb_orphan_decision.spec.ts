@@ -167,3 +167,16 @@ test('the mass-removal guard does not engage below the minimum count', () => {
     withheld: [],
   })
 })
+
+test('five missing of nine triggers the guard only for the walked root that lost them', () => {
+  const indexed = Array.from({ length: 9 }, (_, i) => zim(String(i)))
+  const sources = [...indexed, upload('kept'), upload('missing')]
+  const files = [...indexed.slice(5), upload('kept')]
+  const withheld = [{ root: ZIM_ROOT, count: 5, reason: 'mass_removal' }]
+  assert.deepEqual(decideOrphans(sources, files, SCAN_ROOTS), {
+    orphans: [upload('missing')],
+    withheld,
+  })
+  assert.deepEqual(decideOrphans(sources, files, [ZIM_ROOT]), { orphans: [], withheld })
+  assert.deepEqual(decideOrphans(sources, [], []), { orphans: [], withheld: [] })
+})

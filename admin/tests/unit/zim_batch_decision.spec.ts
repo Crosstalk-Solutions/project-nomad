@@ -74,3 +74,15 @@ test('a batch with some chunks stored is not a failure', () => {
 test('a batch that extracted no text is not a failure', () => {
   assert.equal(zimBatchEmbedFailed({ chunksAttempted: 0, chunksFailed: 0 }), false)
 })
+
+test('continuation depends on consumed articles even for empty, partial and failed batches', () => {
+  for (const [chunksAttempted, chunksFailed, failed] of [
+    [0, 0, false],
+    [2, 1, false],
+    [2, 2, true],
+  ] as const) {
+    assert.equal(zimBatchEmbedFailed({ chunksAttempted, chunksFailed }), failed)
+    assert.equal(hasMoreArticleBatches({ articlesProcessed: BATCH, batchSize: BATCH }), true)
+    assert.equal(hasMoreArticleBatches({ articlesProcessed: BATCH - 1, batchSize: BATCH }), false)
+  }
+})
