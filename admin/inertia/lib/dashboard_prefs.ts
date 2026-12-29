@@ -74,3 +74,51 @@ export function parseDashboardPrefs(raw: unknown): DashboardPrefs {
 }
 
 export const MAX_PINNED_APPS = MAX_PINS
+
+/**
+ * Pin helpers. Pins are stored by id and can outlive the app they point at (an app
+ * that was removed keeps its pin so it comes back if the app is reinstalled), so the
+ * stored list can hold ids the dashboard is not showing. `visible` is the set of ids
+ * on screen right now.
+ */
+export type AddPinOutcome = 'added' | 'already' | 'full'
+
+/** Adds a pin at the end. At the limit nothing is dropped: the caller is told it is full. */
+export function addPin(
+  pinned: readonly string[],
+  id: string
+): { pinned: string[]; outcome: AddPinOutcome } {
+  if (pinned.includes(id)) return { pinned: [...pinned], outcome: 'already' }
+  if (pinned.length >= MAX_PINS) return { pinned: [...pinned], outcome: 'full' }
+  return { pinned: [...pinned, id], outcome: 'added' }
+}
+
+export function removePin(pinned: readonly string[], id: string): string[] {
+  return pinned.filter((p) => p !== id)
+}
+
+/**
+ * Moves a pin one place among the pins that are on screen, by swapping it with its
+ * nearest visible neighbour. Pins that are not showing keep their place, so one press
+ * always changes the order the user sees.
+ */
+export function movePin(
+  pinned: readonly string[],
+  id: string,
+  direction: -1 | 1,
+  visible: ReadonlySet<string>
+): string[] {
+  const from = pinned.indexOf(id)
+  if (from < 0) return [...pinned]
+  let to = from + direction
+  while (to >= 0 && to < pinned.length && !visible.has(pinned[to])) to += direction
+  if (to < 0 || to >= pinned.length) return [...pinned]
+  const next = [...pinned]
+  ;[next[from], next[to]] = [next[to], next[from]]
+  return next
+}
+
+/** Pins whose app or page is not on the dashboard right now. */
+export function missingPins(pinned: readonly string[], visible: ReadonlySet<string>): string[] {
+  return pinned.filter((p) => !visible.has(p))
+}
