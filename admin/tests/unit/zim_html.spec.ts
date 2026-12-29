@@ -3,6 +3,7 @@ import { test } from 'node:test'
 
 import {
   extractStructuredContent,
+  isCitationList,
   isNonContentHeading,
   tableToText,
 } from '../../app/utils/zim_html.js'
@@ -96,4 +97,58 @@ test('extractStructuredContent keeps table structure inside a content section', 
   assert.ok(dosage, 'section with a table should be emitted')
   assert.match(dosage.text, /Age \| Dose/)
   assert.match(dosage.text, /Adult \| 500 mg/)
+})
+
+test('extractStructuredContent drops a reference list under a non-English heading (#1453)', () => {
+  const html = `<body>
+        <h1>Intoxicación por paracetamol</h1>
+        <p>El paracetamol es un analgésico de uso frecuente.</p>
+        <h2>Tratamiento</h2>
+        <p>La N-acetilcisteína es el antídoto.</p>
+        <h2>Referencias</h2>
+        <ol class="references">
+          <li><a href="#cite_ref-1">↑</a> Smilkstein MJ, et al. Efficacy of oral N-acetylcysteine.</li>
+          <li><a href="#cite_ref-2">↑</a> Prescott LF. Treatment of paracetamol poisoning.</li>
+        </ol>
+    </body>`
+
+  const { sections, fullText } = extractStructuredContent(html)
+
+  assert.deepEqual(
+    sections.map((s) => s.heading),
+    ['Introduction', 'Tratamiento']
+  )
+  assert.ok(!fullText.includes('Smilkstein'))
+})
+
+test('isCitationList recognizes citation lists by shape, in any language', () => {
+  const check = (html: string, selector: string) => {
+    const $ = cheerio.load(html)
+    return isCitationList($, $(selector).get(0))
+  }
+
+  // MediaWiki's own class.
+  assert.equal(check('<ol class="references"><li>Smith 2020</li></ol>', 'ol'), true)
+  // Back-link markers, "↑" or English Wikipedia's "^".
+  assert.equal(check('<ol><li>↑ Smith 2020</li><li>↑ Jones 2019</li></ol>', 'ol'), true)
+  assert.equal(check('<ul><li>^ Smith 2020</li><li>^ a b Jones 2019</li></ul>', 'ul'), true)
+  // Flattened into numbered paragraphs.
+  assert.equal(check('<p>1. ↑ Smilkstein MJ, et al.</p>', 'p'), true)
+})
+
+test('isCitationList leaves ordinary lists and paragraphs alone', () => {
+  const check = (html: string, selector: string) => {
+    const $ = cheerio.load(html)
+    return isCitationList($, $(selector).get(0))
+  }
+
+  assert.equal(check('<ul><li>2 lb lamb stew meat</li><li>1 onion</li></ul>', 'ul'), false)
+  assert.equal(check('<ol><li>Call for help</li><li>Apply pressure</li></ol>', 'ol'), false)
+  assert.equal(check('<p>Give 150 mg/kg over one hour.</p>', 'p'), false)
+  // One stray marker does not make a list of steps a reference list.
+  assert.equal(
+    check('<ol><li>↑ Raise the limb</li><li>Apply pressure</li><li>Call for help</li></ol>', 'ol'),
+    false
+  )
+  assert.equal(check('<ul></ul>', 'ul'), false)
 })

@@ -22,6 +22,10 @@
  * cannot serve as an upper bound, because `iterByPath()` legitimately yields
  * more article entries than that figure for some archives.
  *
+ * The consumed count includes entries skipped as other-language translations
+ * (#1453), which do not count against `batchSize`, so it can exceed it. A batch
+ * that ran dry after skipping that many also gets the one extra dispatch below.
+ *
  * A full final batch costs one extra dispatch that extracts nothing and stops.
  * That is deliberate: over-running by a single empty batch is cheap, while
  * stopping one batch early loses the remainder of the archive.
