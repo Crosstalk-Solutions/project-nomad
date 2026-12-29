@@ -520,13 +520,19 @@ export class SystemService {
 
         // si.graphics() in the admin container uses lspci (pciutils ships in
         // the image for AMD detection). lspci has no real VRAM info for
-        // discrete GPUs, so systeminformation parses the first PCI memory
-        // Region (BAR0, typically 1-32 MiB) as `vram`. nvidia-smi / ROCm
-        // tooling enrichment also can't run since neither is in the admin
-        // image. No real dGPU has under 256 MiB, so any discrete-GPU controller
-        // below that threshold needs the probes below to give us real data.
-        // Applies to both NVIDIA and AMD; Intel iGPUs are exempt because their
-        // shared-system-memory VRAM reading via lspci can legitimately be small.
+        // discrete GPUs: systeminformation reports a PCI memory region (BAR) as
+        // `vram`. That is 1-32 MiB on older versions, which keep the first region,
+        // and the largest BAR on current ones: exactly 256 MiB with Resizable BAR
+        // off, or the BAR size (a power of two, e.g. 16 GiB for a 12 GiB card)
+        // with it on (#1778). nvidia-smi / ROCm tooling enrichment also can't run
+        // since neither is in the admin image. So a discrete GPU's lspci VRAM is
+        // never shown: the probes below supply the real figure, or the UI shows
+        // N/A. Intel iGPUs are exempt because their shared-system-memory VRAM
+        // reading via lspci can legitimately be small.
+        //
+        // The threshold still decides whether the probes are *needed* (and so
+        // which GPU-health branch runs below); only a reading under it is the
+        // older, obviously bogus BAR0 case.
         const DGPU_BOGUS_VRAM_THRESHOLD_MIB = 256
         // classifyGpuVendor, not a bare /ati/ regex: "Intel Corporation" contains
         // "ati", which used to flag Intel iGPUs as discrete cards with bogus VRAM.
@@ -539,16 +545,17 @@ export class SystemService {
           typeof c.vram === 'number' &&
           c.vram < DGPU_BOGUS_VRAM_THRESHOLD_MIB
 
-        // Clear the bogus value up front. If a probe replaces the entry below
-        // we get the real VRAM; if no probe succeeds (Ollama not installed,
-        // passthrough_failed) the UI falls back to "N/A" instead of showing
-        // "1 MB" / "32 MB". The lspci model/vendor strings stay since they're
-        // still useful for identifying the card.
+        // Clear every discrete GPU's lspci VRAM up front. If a probe replaces the
+        // entry below we get the real VRAM; if no probe succeeds (Ollama not
+        // installed, passthrough_failed) the UI falls back to "N/A" instead of a
+        // BAR size ("32 MB", "256 MB", "16384 MB"). The lspci model/vendor strings
+        // stay since they're still useful for identifying the card.
         const hasLspciBogusDgpuVram = (graphics.controllers || []).some(isBogusDgpuVram)
-        if (hasLspciBogusDgpuVram) {
-          for (const c of graphics.controllers) {
-            if (isBogusDgpuVram(c)) c.vram = null
-          }
+        const hasDiscreteGpu = (graphics.controllers || []).some((c) =>
+          isDiscreteGpuVendor(c.vendor)
+        )
+        for (const c of graphics.controllers || []) {
+          if (isDiscreteGpuVendor(c.vendor)) c.vram = null
         }
 
         // The same pci.ids staleness that produces bogus VRAM also produces a
@@ -570,16 +577,16 @@ export class SystemService {
 
         // Run the probes when controllers are empty (common inside Docker),
         // when lspci gave us bogus discrete-GPU BAR0 values that need replacing,
-        // or when it named a card it couldn't resolve. Only in those cases do
-        // probe results replace the lspci controllers; a clean lspci reading
-        // stays as the display source.
+        // or when it named a card it couldn't resolve.
         const lspciNeedsProbe =
           !graphics.controllers ||
           graphics.controllers.length === 0 ||
           hasLspciBogusDgpuVram ||
           hasUnresolvedGpuName
+        // A probe result also replaces a discrete GPU's lspci entry, whose VRAM was
+        // cleared above, even when lspci looked clean enough not to need a probe.
         const useProbeControllers = (controllers: typeof graphics.controllers) => {
-          if (lspciNeedsProbe) graphics.controllers = controllers
+          if (lspciNeedsProbe || hasDiscreteGpu) graphics.controllers = controllers
         }
         const toControllers = (gpus: Array<{ vendor: string; model: string; vram: number }>) =>
           gpus.map((gpu) => ({
