@@ -47,6 +47,12 @@
 
   /* Button interactive states (green hover/active swap conflicts with text color inversion) */
   --color-btn-green-hover: #353518;
+
+  /* GUI 2.0 dashboard: header bar, and the green used for text/meters on light
+     surfaces (same as desert-green in Day Ops, lighter in Night Ops). */
+  --color-header: #e8dcbc;
+  --color-header-line: #d2c39f;
+  --color-desert-green-foreground: #424420;
   --color-btn-green-active: #2a2a15;
 }
 
@@ -116,6 +122,9 @@ body {
 
   /* Button interactive states: darker green for hover/active on dark bg */
   --color-btn-green-hover: #474a28;
+
+  --color-header: #2a2918;
+  --color-header-line: #424420;
   --color-btn-green-active: #3a3c24;
 
   color-scheme: dark;

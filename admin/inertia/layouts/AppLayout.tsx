@@ -11,8 +11,14 @@ import classNames from 'classnames'
 export default function AppLayout({
   children,
   compact = false,
+  header,
 }: {
   children: React.ReactNode
+  /**
+   * Replaces the logo block and rule with a page-specific header. The GUI 2.0
+   * dashboard uses this for its widget header; other pages keep the default.
+   */
+  header?: React.ReactNode
   /**
    * Compact header for focused tool pages (e.g. Drug Reference): a small inline
    * logo + title instead of the full-height branding block, so the tool's own
@@ -38,6 +44,7 @@ export default function AppLayout({
             <p className="text-lg text-text-secondary">Back to Home</p>
           </Link>
         )}
+      {header ?? (<>
       <div
         className={classNames(
           'flex cursor-pointer items-center justify-center',
@@ -64,6 +71,7 @@ export default function AppLayout({
           "text-desert-green font-semibold h-[1.5px] bg-desert-green border-none",
           !compact && window.location.pathname !== '/home' ? "mt-12 md:mt-0" : "mt-0"
         )} />
+      </>)}
       <div className="flex-1 w-full bg-desert">{children}</div>
       <Footer />
 

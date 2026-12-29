@@ -6,8 +6,9 @@ import {
   IconPill,
   IconSettings,
   IconWifiOff,
+  IconX,
 } from '@tabler/icons-react'
-import { Head, Link, router, usePage } from '@inertiajs/react'
+import { Head, router, usePage } from '@inertiajs/react'
 import AppLayout from '~/layouts/AppLayout'
 import { getServiceLink } from '~/lib/navigation'
 import { ServiceSlim } from '../../types/services'
@@ -26,108 +27,130 @@ import { SERVICE_NAMES } from '../../constants/service_names'
 import LinkTileModal from '~/components/LinkTileModal'
 import LibrarySearch from '~/components/LibrarySearch'
 import StyledModal from '~/components/StyledModal'
-import { IconPlus, IconPencil, IconTrash, IconExternalLink } from '@tabler/icons-react'
 import { useState } from 'react'
-import { linkTileColor } from '../../constants/link_tile_colors'
+import classNames from 'classnames'
+import { useDashboardPrefs } from '~/hooks/useDashboardPrefs'
+import DashboardHeader from '~/components/dashboard/DashboardHeader'
+import DashboardSidebar from '~/components/dashboard/DashboardSidebar'
+import { useInternetCheck } from '~/components/dashboard/HeaderWidgets'
+import {
+  AddLinkTile,
+  AppIcon,
+  DashboardGroup,
+  DashboardItem,
+  SectionHeading,
+  Tile,
+  TileActions,
+} from '~/components/dashboard/DashboardTiles'
 
-// Maps is a Core Capability (display_order: 4)
-const MAPS_ITEM = {
+// Built-in pages that sit next to the installed apps. Icons take a className so each
+// layout can size them. `id` is what a pin stores, so keep it stable.
+type BuiltIn = Omit<DashboardItem, 'renderIcon'> & { Icon: typeof IconBolt }
+
+const MAPS_ITEM: BuiltIn = {
+  id: 'page:/maps',
   label: 'Maps',
   to: '/maps',
-  target: '',
+  external: false,
   description: 'View offline maps',
-  icon: <IconMapRoute size={48} />,
-  installed: true,
-  displayOrder: 4,
+  Icon: IconMapRoute,
   poweredBy: null,
+  group: 'library',
+  displayOrder: 4,
 }
 
-// Drug Reference + "When to use what" — offline medical reference tiles.
-// icon and displayOrder here are a reasonable default; both are open for the
-// maintainer to re-pick to fit the dashboard's ordering conventions.
-const DRUG_REFERENCE_ITEM = {
+// Drug Reference: offline medical reference, shown once the FDA dataset is installed.
+const DRUG_REFERENCE_ITEM: BuiltIn = {
+  id: 'page:/drug-reference',
   label: 'Drug Reference',
   to: '/drug-reference',
-  target: '',
+  external: false,
   description: 'Offline FDA drug labels. Search by drug name or by symptom',
-  icon: <IconPill size={48} />,
-  installed: true,
-  displayOrder: 5,
+  Icon: IconPill,
   poweredBy: null,
+  group: 'library',
+  displayOrder: 5,
 }
 
-// System items shown after all apps
-const SYSTEM_ITEMS = [
+// "Manage this NOMAD": shown after the apps in every layout.
+const SYSTEM_ITEMS: BuiltIn[] = [
   {
+    id: 'page:/easy-setup',
     label: 'Easy Setup',
     to: '/easy-setup',
-    target: '',
-    description:
-      'Not sure where to start? Use the setup wizard to quickly configure your NOMAD!',
-    icon: <IconBolt size={48} />,
-    installed: true,
-    displayOrder: 50,
+    external: false,
+    description: 'Not sure where to start? Use the setup wizard to quickly configure your NOMAD!',
+    Icon: IconBolt,
     poweredBy: null,
+    group: 'manage',
+    displayOrder: 50,
+    needsInternet: true,
   },
   {
+    id: 'page:/supply-depot',
     label: 'Supply Depot',
     to: '/supply-depot',
-    target: '',
+    external: false,
     description: 'Browse and install curated apps, or add your own Docker container',
-    icon: <IconBox size={48} />,
-    installed: true,
-    displayOrder: 51,
+    Icon: IconBox,
     poweredBy: null,
+    group: 'manage',
+    displayOrder: 51,
+    needsInternet: true,
   },
   {
+    id: 'page:/docs',
     label: 'Docs',
     to: '/docs/home',
-    target: '',
+    external: false,
     description: 'Read Project NOMAD manuals and guides',
-    icon: <IconHelp size={48} />,
-    installed: true,
-    displayOrder: 52,
+    Icon: IconHelp,
     poweredBy: null,
+    group: 'manage',
+    displayOrder: 52,
   },
   {
+    id: 'page:/settings',
     label: 'Settings',
     to: '/settings/system',
-    target: '',
+    external: false,
     description: 'Configure your NOMAD settings',
-    icon: <IconSettings size={48} />,
-    installed: true,
-    displayOrder: 53,
+    Icon: IconSettings,
     poweredBy: null,
+    group: 'manage',
+    displayOrder: 53,
   },
 ]
 
-interface DashboardItem {
-  label: string
-  to: string
-  target: string
-  description: string
-  icon: React.ReactNode
-  installed: boolean
-  displayOrder: number
-  poweredBy: string | null
-  /** Set only for user-added link tiles, which render differently and can be edited. */
-  linkTile?: ServiceSlim
-}
+const builtIn = ({ Icon, ...rest }: BuiltIn): DashboardItem => ({
+  ...rest,
+  renderIcon: (className) => <Icon className={className} stroke={1.8} />,
+})
+
+// Apps that are something you read or learn from go in the Grouped layout's Library.
+const LIBRARY_SERVICES = new Set<string>([
+  SERVICE_NAMES.KIWIX,
+  SERVICE_NAMES.KOLIBRI,
+  SERVICE_NAMES.KOLIBRI_GEN2,
+])
+
+const OFFLINE_NOTICE_KEY = 'nomad:offlineNoticeDismissed'
 
 export default function Home(props: {
   system: {
     services: ServiceSlim[]
   }
   // Server-computed: true when the offline FDA drug dataset is installed or
-  // installing (curated Medicine tier). Gates the two medical-reference tiles
-  // below so they only appear once the data exists.
+  // installing (curated Medicine tier). Gates the medical-reference tile.
   drugReferenceInstalled: boolean
 }) {
-  const items: DashboardItem[] = []
-  const updateInfo = useUpdateAvailable();
+  const updateInfo = useUpdateAvailable()
   const rerunBanner = useBenchmarkRerunBanner()
   const queryClient = useQueryClient()
   const { aiAssistantName } = usePage<{ aiAssistantName: string }>().props
+  const { prefs, update, togglePin, movePin } = useDashboardPrefs()
+  const { status: internetStatus, checkAgain, checking } = useInternetCheck()
+  const offline = internetStatus === 'offline'
 
   // Link tile management. `editingTile` null with the modal open means "create".
   const [linkModalOpen, setLinkModalOpen] = useState(false)
@@ -136,6 +159,22 @@ export default function Home(props: {
   // icon arms a confirm rather than deleting on the first click.
   const [pendingDelete, setPendingDelete] = useState<string | null>(null)
   const [linkError, setLinkError] = useState<string | null>(null)
+
+  // The offline notice can be dismissed (decided 2026-11-09). It stays dismissed for
+  // this browser tab session and comes back on the next visit if still offline.
+  const [offlineDismissed, setOfflineDismissed] = useState(() => {
+    try {
+      return sessionStorage.getItem(OFFLINE_NOTICE_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+  const dismissOffline = () => {
+    setOfflineDismissed(true)
+    try {
+      sessionStorage.setItem(OFFLINE_NOTICE_KEY, '1')
+    } catch {}
+  }
 
   const refreshServices = () => router.reload({ only: ['system'] })
 
@@ -148,7 +187,6 @@ export default function Home(props: {
     }
     refreshServices()
   }
-
 
   // "Search all books" bar (#1519). Shown unless the user hid it; waiting for the
   // setting avoids flashing the bar for users who did. A failed read shows it.
@@ -178,13 +216,16 @@ export default function Home(props: {
 
   // Check if user has visited Easy Setup
   const { data: easySetupVisited } = useSystemSetting({
-    key: 'ui.hasVisitedEasySetup'
+    key: 'ui.hasVisitedEasySetup',
   })
-  const shouldHighlightEasySetup = easySetupVisited?.value ? String(easySetupVisited.value) !== 'true' : false
+  const shouldHighlightEasySetup = easySetupVisited?.value
+    ? String(easySetupVisited.value) !== 'true'
+    : false
 
-  // Add installed services (non-dependency services only). Link tiles are user-added
-  // shortcuts with no container behind them, so they are collected separately below
-  // and rendered with their own treatment.
+  // ---- Build the item list -------------------------------------------------
+  const items: DashboardItem[] = []
+
+  // Installed apps (non-dependency services only). Link tiles are collected below.
   props.system.services
     .filter(
       (service) =>
@@ -192,24 +233,29 @@ export default function Home(props: {
     )
     .forEach((service) => {
       items.push({
+        id: `service:${service.service_name}`,
         // Inject custom AI Assistant name if this is the chat service
-        label: service.service_name === SERVICE_NAMES.OLLAMA && aiAssistantName ? aiAssistantName : (service.friendly_name || service.service_name),
+        label:
+          service.service_name === SERVICE_NAMES.OLLAMA && aiAssistantName
+            ? aiAssistantName
+            : service.friendly_name || service.service_name,
         to:
           service.ui_location || service.custom_url
             ? getServiceLink(service.ui_location || '', service.custom_url)
             : '#',
-        target: '_blank',
+        external: true,
         description:
           service.description ||
           `Access the ${service.friendly_name || service.service_name} application`,
-        icon: service.icon ? (
-          <DynamicIcon icon={service.icon as DynamicIconName} className="!size-12" />
-        ) : (
-          <IconWifiOff size={48} />
-        ),
-        installed: service.installed,
-        displayOrder: service.display_order ?? 100,
+        renderIcon: (className) =>
+          service.icon ? (
+            <DynamicIcon icon={service.icon as DynamicIconName} className={className} />
+          ) : (
+            <IconWifiOff className={className} />
+          ),
         poweredBy: service.powered_by ?? null,
+        group: LIBRARY_SERVICES.has(service.service_name) ? 'library' : 'tools',
+        displayOrder: service.display_order ?? 100,
       })
     })
 
@@ -218,17 +264,35 @@ export default function Home(props: {
     .filter((service) => service.is_link_tile && service.custom_url)
     .forEach((service) => {
       items.push({
+        id: `service:${service.service_name}`,
         label: service.friendly_name || service.service_name,
         to: getServiceLink('', service.custom_url),
-        target: '_blank',
+        external: true,
         description: service.description || 'Opens in a new tab',
-        icon: <DynamicIcon icon={service.icon as DynamicIconName} className="!size-12" />,
-        installed: true,
-        displayOrder: service.display_order ?? 90,
+        renderIcon: (className) => (
+          <DynamicIcon icon={service.icon as DynamicIconName} className={className} />
+        ),
         poweredBy: null,
+        group: 'link',
+        displayOrder: service.display_order ?? 90,
         linkTile: service,
       })
     })
+
+  items.push(builtIn(MAPS_ITEM))
+  if (props.drugReferenceInstalled) items.push(builtIn(DRUG_REFERENCE_ITEM))
+  items.push(
+    ...SYSTEM_ITEMS.map((item) =>
+      builtIn({ ...item, highlight: item.id === 'page:/easy-setup' && shouldHighlightEasySetup })
+    )
+  )
+  items.sort((a, b) => a.displayOrder - b.displayOrder)
+
+  const byGroup = (group: DashboardGroup) => items.filter((item) => item.group === group)
+  const apps = items.filter((item) => item.group === 'library' || item.group === 'tools')
+  const pinnedItems = prefs.pinned
+    .map((id) => items.find((item) => item.id === id))
+    .filter((item): item is DashboardItem => Boolean(item))
 
   // "Search all books" (#1519) searches through kiwix-serve, so it is offered only once the
   // Information Library is installed, and targets the same link as its tile (custom URL
@@ -243,203 +307,224 @@ export default function Home(props: {
     ? getServiceLink(kiwixService.ui_location || '', kiwixService.custom_url)
     : null
 
-  // Add Maps as a Core Capability
-  items.push(MAPS_ITEM)
-
-  // Add the offline medical-reference tiles only once the FDA drug dataset is
-  // installed (or installing) via the curated Medicine tier. Both tiles read the
-  // same drug_labels table, so they gate together off one server-computed flag.
-  if (props.drugReferenceInstalled) {
-    items.push(DRUG_REFERENCE_ITEM)
+  // ---- Tile helpers ----------------------------------------------------------
+  const actionsFor = (item: DashboardItem, inPinnedRow = false): TileActions => {
+    const tile = item.linkTile
+    const index = prefs.pinned.indexOf(item.id)
+    return {
+      pinned: index >= 0,
+      onTogglePin: () => togglePin(item.id),
+      offline,
+      ...(inPinnedRow
+        ? {
+            onMove: (direction: -1 | 1) => movePin(item.id, direction),
+            isFirst: index === 0,
+            isLast: index === prefs.pinned.length - 1,
+          }
+        : {}),
+      ...(tile && !inPinnedRow
+        ? {
+            onEditLink: () => {
+              setEditingTile(tile)
+              setLinkModalOpen(true)
+            },
+            onRemoveLink: () => setPendingDelete(tile.service_name),
+            confirmingRemove: pendingDelete === tile.service_name,
+            onConfirmRemove: () => handleDeleteTile(tile.service_name),
+            onCancelRemove: () => setPendingDelete(null),
+          }
+        : {}),
+    }
   }
 
-  // Add system items
-  items.push(...SYSTEM_ITEMS)
+  const openAddLink = () => {
+    setEditingTile(null)
+    setLinkModalOpen(true)
+  }
 
-  // Sort all items by display order
-  items.sort((a, b) => a.displayOrder - b.displayOrder)
+  const gridClass = 'grid gap-3.5 grid-cols-1 sm:grid-cols-[repeat(auto-fill,minmax(250px,1fr))]'
+  const gridLgClass = 'grid gap-3.5 grid-cols-1 sm:grid-cols-[repeat(auto-fill,minmax(280px,1fr))]'
+  const gridSmClass = 'grid gap-3.5 grid-cols-1 sm:grid-cols-[repeat(auto-fill,minmax(200px,1fr))]'
+
+  const pinnedRow = pinnedItems.length > 0 && (
+    <section className="grid gap-3">
+      <SectionHeading title="Pinned" note="Use the arrows to reorder" />
+      <div className={gridLgClass}>
+        {pinnedItems.map((item) => (
+          <Tile
+            key={item.id}
+            item={item}
+            variant={item.group === 'link' ? 'link' : 'fill'}
+            big
+            actions={actionsFor(item, true)}
+          />
+        ))}
+      </div>
+    </section>
+  )
+
+  const tileFor = (item: DashboardItem, variant: 'fill' | 'card' | 'slim') => (
+    <Tile
+      key={item.id}
+      item={item}
+      variant={item.group === 'link' ? 'link' : variant}
+      actions={actionsFor(item)}
+    />
+  )
+
+  let layoutBody: React.ReactNode
+  if (prefs.layout === 'grouped') {
+    const library = byGroup('library')
+    const tools = byGroup('tools')
+    layoutBody = (
+      <>
+        {pinnedRow}
+        {library.length > 0 && (
+          <section className="grid gap-3">
+            <SectionHeading title="Library" />
+            <div className={gridLgClass}>
+              {library.map((item) => (
+                <Tile key={item.id} item={item} variant="fill" big actions={actionsFor(item)} />
+              ))}
+            </div>
+          </section>
+        )}
+        {tools.length > 0 && (
+          <section className="grid gap-3">
+            <SectionHeading title="Tools" />
+            <div className={gridClass}>{tools.map((item) => tileFor(item, 'card'))}</div>
+          </section>
+        )}
+        <section className="grid gap-3">
+          <SectionHeading title="Your links" note="Shortcuts NOMAD doesn't manage" />
+          <div className={gridClass}>
+            {byGroup('link').map((item) => tileFor(item, 'card'))}
+            <AddLinkTile onClick={openAddLink} />
+          </div>
+        </section>
+        <section className="grid gap-3">
+          <SectionHeading title="Manage this NOMAD" />
+          <div className={gridSmClass}>{byGroup('manage').map((item) => tileFor(item, 'slim'))}</div>
+        </section>
+      </>
+    )
+  } else if (prefs.layout === 'launcher') {
+    layoutBody = (
+      <>
+        {pinnedRow}
+        <section className="grid gap-3">
+          <SectionHeading title="All apps" />
+          <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-[repeat(auto-fill,minmax(118px,1fr))]">
+            {[...apps, ...byGroup('link')].map((item) => (
+              <AppIcon key={item.id} item={item} actions={actionsFor(item)} />
+            ))}
+            <AddLinkTile onClick={openAddLink} compact />
+            {byGroup('manage').map((item) => (
+              <AppIcon key={item.id} item={item} actions={actionsFor(item)} />
+            ))}
+          </div>
+        </section>
+      </>
+    )
+  } else {
+    layoutBody = (
+      <>
+        {pinnedRow}
+        <div className={gridClass}>
+          {apps.map((item) => tileFor(item, 'fill'))}
+          {byGroup('link').map((item) => tileFor(item, 'fill'))}
+          <AddLinkTile onClick={openAddLink} />
+          {byGroup('manage').map((item) => tileFor(item, 'fill'))}
+        </div>
+      </>
+    )
+  }
+
+  const sidebarOn = prefs.sidebar.enabled
+  const sidebarLeft = sidebarOn && prefs.sidebar.side === 'left'
 
   return (
-    <AppLayout>
+    <AppLayout header={<DashboardHeader prefs={prefs} update={update} />}>
       <Head title="Command Center" />
-      {
-        updateInfo?.updateAvailable && (
-          <div className='flex justify-center items-center p-4 w-full'>
-            <Alert
-              title="An update is available for Project NOMAD!"
-              type="info-inverted"
-              variant="solid"
-              className="w-full"
-              buttonProps={{
-                variant: 'primary',
-                children: 'Go to Settings',
-                icon: 'IconSettings',
-                onClick: () => router.visit('/settings/update'),
-              }}
-            />
-          </div>
-        )
-      }
-      <WhatsNewBanner />
-      {
-        rerunBanner?.show && (
-          <div className='flex justify-center items-center px-4 pt-4 w-full'>
-            <Alert
-              title="Your benchmark can be re-scored with Score v2"
-              message="We've upgraded the benchmark scoring system. Re-run your benchmark to get an updated Score v2 result on the community leaderboard."
-              type="info-inverted"
-              variant="solid"
-              className="w-full"
-              dismissible
-              onDismiss={handleDismissRerunBanner}
-              buttonProps={{
-                variant: 'primary',
-                children: 'Re-run benchmark',
-                icon: 'IconRefresh',
-                onClick: () => router.visit('/settings/benchmark'),
-              }}
-            />
-          </div>
-        )
-      }
-      {kiwixBaseUrl && showLibrarySearch && (
-        <LibrarySearch kiwixBaseUrl={kiwixBaseUrl} onHide={() => setConfirmHideSearch(true)} />
-      )}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 p-4">
-        {items.map((item) => {
-          const isEasySetup = item.label === 'Easy Setup'
-          const shouldHighlight = isEasySetup && shouldHighlightEasySetup
-
-          const isLinkTile = Boolean(item.linkTile)
-          // A flat surface color read as a stark white card next to the filled
-          // app tiles. Tint from the brand palette instead, user-chosen.
-          const tileColor = linkTileColor(item.linkTile?.link_color)
-
-          // Link tiles are deliberately not styled like managed apps: outlined
-          // rather than filled, with an external-link marker. If they looked the
-          // same, users would expect Start/Stop/Update and file bugs when those
-          // controls are not there.
-          const tileContent = (
-            <div
-              className={
-                isLinkTile
-                  ? `relative rounded border-2 border-dashed ${tileColor.border} ${tileColor.bg} text-text-primary hover:bg-surface-secondary transition-colors shadow-sm h-48 flex flex-col items-center justify-center cursor-pointer text-center px-4`
-                  : 'relative rounded border-desert-green border-2 bg-desert-green hover:bg-transparent hover:text-text-primary text-white transition-colors shadow-sm h-48 flex flex-col items-center justify-center cursor-pointer text-center px-4'
-              }
-            >
-              {isLinkTile && (
-                <span
-                  className={`absolute top-2 left-2 ${tileColor.marker}`}
-                  title="A shortcut you added. NOMAD does not manage this."
-                >
-                  <IconExternalLink size={16} />
-                </span>
-              )}
-              {shouldHighlight && (
-                <span className="absolute top-2 right-2 flex items-center justify-center">
-                  <span
-                    className="animate-ping absolute inline-flex w-16 h-6 rounded-full bg-desert-orange-light opacity-75"
-                    style={{ animationDuration: '1.5s' }}
-                  ></span>
-                  <span className="relative inline-flex items-center rounded-full px-2.5 py-1 bg-desert-orange-light text-xs font-semibold text-white shadow-sm">
-                    Start here!
-                  </span>
-                </span>
-              )}
-              <div className="flex items-center justify-center mb-2">{item.icon}</div>
-              <h3 className="font-bold text-2xl">{item.label}</h3>
-              {item.poweredBy && <p className="text-sm opacity-80">Powered by {item.poweredBy}</p>}
-              <p className="xl:text-lg mt-2">{item.description}</p>
+      <div className="grid gap-5 px-3.5 py-4 sm:px-6 sm:py-5">
+        {offline && !offlineDismissed && (
+          <div className="relative flex flex-wrap items-center gap-3 rounded-xl border border-desert-orange/45 bg-desert-orange/10 py-2.5 pl-3.5 pr-12 text-sm sm:flex-nowrap">
+            <IconWifiOff size={20} className="flex-none text-desert-orange" />
+            <div className="min-w-0 flex-1 basis-52">
+              <b>No internet.</b> Everything on this NOMAD still works. Downloads, installs and
+              updates need the internet and won&rsquo;t work until the connection returns.
             </div>
-          )
+            <button
+              type="button"
+              onClick={checkAgain}
+              disabled={checking}
+              className="inline-flex min-h-9 items-center rounded-lg border border-border-default bg-surface-primary px-3 text-sm font-semibold hover:bg-surface-secondary disabled:opacity-60 cursor-pointer"
+            >
+              {checking ? 'Checking' : 'Check again'}
+            </button>
+            <button
+              type="button"
+              onClick={dismissOffline}
+              aria-label="Dismiss"
+              title="Dismiss"
+              className="absolute right-1.5 top-1.5 grid h-8 w-8 place-items-center rounded-lg text-text-secondary hover:bg-current/10 cursor-pointer"
+            >
+              <IconX size={18} />
+            </button>
+          </div>
+        )}
+        {updateInfo?.updateAvailable && (
+          <Alert
+            title="An update is available for Project NOMAD!"
+            type="info-inverted"
+            variant="solid"
+            className="w-full"
+            buttonProps={{
+              variant: 'primary',
+              children: 'Go to Settings',
+              icon: 'IconSettings',
+              onClick: () => router.visit('/settings/update'),
+            }}
+          />
+        )}
+        <WhatsNewBanner />
+        {rerunBanner?.show && (
+          <Alert
+            title="Your benchmark can be re-scored with Score v2"
+            message="We've upgraded the benchmark scoring system. Re-run your benchmark to get an updated Score v2 result on the community leaderboard."
+            type="info-inverted"
+            variant="solid"
+            className="w-full"
+            dismissible
+            onDismiss={handleDismissRerunBanner}
+            buttonProps={{
+              variant: 'primary',
+              children: 'Re-run benchmark',
+              icon: 'IconRefresh',
+              onClick: () => router.visit('/settings/benchmark'),
+            }}
+          />
+        )}
+        {kiwixBaseUrl && showLibrarySearch && (
+          <LibrarySearch kiwixBaseUrl={kiwixBaseUrl} onHide={() => setConfirmHideSearch(true)} />
+        )}
 
-          if (isLinkTile) {
-            const tile = item.linkTile!
-            const confirming = pendingDelete === tile.service_name
-
-            return (
-              <div key={item.label} className="group relative">
-                <a href={item.to} target="_blank" rel="noopener noreferrer">
-                  {tileContent}
-                </a>
-
-                {confirming ? (
-                  <div className="absolute top-2 right-2 flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteTile(tile.service_name)}
-                      className="rounded bg-desert-red px-2 py-1 text-xs font-medium text-white hover:brightness-110"
-                    >
-                      Remove
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPendingDelete(null)}
-                      className="rounded border border-border-default bg-surface-primary px-2 py-1 text-xs text-text-secondary hover:bg-surface-secondary"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingTile(tile)
-                        setLinkModalOpen(true)
-                      }}
-                      title="Edit this link"
-                      aria-label="Edit this link"
-                      className="rounded p-1 text-text-muted hover:bg-surface-secondary hover:text-text-primary"
-                    >
-                      <IconPencil size={16} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPendingDelete(tile.service_name)}
-                      title="Remove this link"
-                      aria-label="Remove this link"
-                      className="rounded p-1 text-text-muted hover:bg-surface-secondary hover:text-desert-red"
-                    >
-                      <IconTrash size={16} />
-                    </button>
-                  </div>
-                )}
-              </div>
-            )
-          }
-
-          return item.target === '_blank' ? (
-            <a key={item.label} href={item.to} target="_blank" rel="noopener noreferrer">
-              {tileContent}
-            </a>
-          ) : (
-            <Link key={item.label} href={item.to}>
-              {tileContent}
-            </Link>
-          )
-        })}
-
-        {/* Add-a-link affordance, last in the grid so it never displaces an app. */}
-        <button
-          type="button"
-          onClick={() => {
-            setEditingTile(null)
-            setLinkModalOpen(true)
-          }}
-          className="rounded border-2 border-dashed border-border-default bg-transparent text-text-muted hover:border-desert-green hover:text-text-primary transition-colors h-48 flex flex-col items-center justify-center cursor-pointer text-center px-4"
+        <div
+          className={classNames(
+            'grid items-start gap-6',
+            sidebarOn && (sidebarLeft ? 'lg:grid-cols-[300px_minmax(0,1fr)]' : 'lg:grid-cols-[minmax(0,1fr)_300px]')
+          )}
         >
-          <IconPlus size={40} />
-          <h3 className="font-bold text-xl mt-2">Add a Link</h3>
-          <p className="text-sm mt-1">A shortcut to something else on your network</p>
-        </button>
-      </div>
-
-      {linkError && (
-        <div className="px-4 pb-4">
-          <Alert title={linkError} type="error" variant="solid" className="w-full" />
+          <div className={classNames('grid min-w-0 gap-6', sidebarLeft && 'lg:order-2')}>{layoutBody}</div>
+          {sidebarOn && (
+            <div className={classNames(sidebarLeft && 'lg:order-1')}>
+              <DashboardSidebar h24={prefs.clock24h} />
+            </div>
+          )}
         </div>
-      )}
+
+        {linkError && <Alert title={linkError} type="error" variant="solid" className="w-full" />}
+      </div>
 
       <LinkTileModal
         open={linkModalOpen}

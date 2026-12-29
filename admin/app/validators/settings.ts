@@ -92,6 +92,25 @@ export function validateSettingValue(key: KVStoreKey, value: unknown): string | 
             }
             return null
         }
+        case 'ui.dashboard': {
+            // Dashboard preferences, stored as a JSON object string. Null/empty resets
+            // to the defaults. Capped so a bad client can't park a large blob in the KV row.
+            if (value === '' || value === undefined || value === null) {
+                return null
+            }
+            if (typeof value !== 'string' || value.length > 8192) {
+                return 'Dashboard preferences must be a JSON string under 8 KB.'
+            }
+            try {
+                const parsed = JSON.parse(value)
+                if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+                    return 'Dashboard preferences must be a JSON object.'
+                }
+            } catch {
+                return 'Dashboard preferences must be valid JSON.'
+            }
+            return null
+        }
         case 'contentAutoUpdate.maxBytesPerWindow': {
             // Per-window download budget in bytes. 0 = unlimited.
             const num = Number(value)
