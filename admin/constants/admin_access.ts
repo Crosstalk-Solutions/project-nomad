@@ -51,7 +51,7 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   // Live event stream. Registered by transmit.registerRoutes(), not by a router call.
   'GET /__transmit/events': review(
     'USE',
-    'Channels carry install, download and benchmark progress. Channel-level authorization is needed before any channel carries Admin-only data.'
+    'Channels carry install, download and benchmark progress today. Each channel needs its own check before any channel carries Admin-only data.'
   ),
   'POST /__transmit/subscribe': review('USE', 'See GET /__transmit/events.'),
   'POST /__transmit/unsubscribe': review('USE', 'See GET /__transmit/events.'),
@@ -62,10 +62,7 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'GET /about': PUBLIC,
   'GET /chat': USE,
   'GET /maps': USE,
-  'GET /supply-depot': review(
-    'ADMIN',
-    'The page is the install and manage screen. Ordinary users open installed apps from the dashboard; confirm they never need this page.'
-  ),
+  'GET /supply-depot': ADMIN, // the install and manage screen; installed apps open from the dashboard
   'GET /knowledge-base': USE, // redirect to /chat; the Knowledge Base itself is the /api/rag routes
   'GET /easy-setup': ADMIN,
   'GET /easy-setup/complete': ADMIN,
@@ -146,25 +143,17 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'POST /api/ollama/models': ADMIN,
   'DELETE /api/ollama/models': ADMIN,
   'GET /api/ollama/installed-models': USE,
-  'POST /api/ollama/unload-chat-models': review(
-    'ADMIN',
-    'Frees model memory. Confirm the ordinary chat screen never calls it; if it does, this is USE.'
-  ),
+  'POST /api/ollama/unload-chat-models': USE, // the chat screen calls it on every model switch
   'POST /api/ollama/configure-remote': ADMIN,
-  'GET /api/ollama/remote-status': review(
-    'ADMIN',
-    'Returns the remote AI server details. The chat screen may need a reduced "is AI reachable" answer instead.'
-  ),
+  'GET /api/ollama/remote-status': USE, // answers configured/connected only, never the address
   'GET /api/ai/nomad-md': ADMIN,
   'PUT /api/ai/nomad-md': ADMIN,
 
   // Chat: one shared assistant with one shared history.
   'GET /api/chat/sessions': USE,
   'POST /api/chat/sessions': USE,
-  'DELETE /api/chat/sessions/all': review(
-    'USE',
-    'History is shared, so anyone can delete a conversation. Deleting all of them at once may deserve ADMIN.'
-  ),
+  // One conversation is anyone's to delete; wiping the whole shared history is not.
+  'DELETE /api/chat/sessions/all': ADMIN,
   'GET /api/chat/sessions/:id': USE,
   'PUT /api/chat/sessions/:id': USE,
   'DELETE /api/chat/sessions/:id': USE,
@@ -192,7 +181,7 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'GET /api/rag/health': USE,
   'GET /api/rag/collections': review(
     'ADMIN',
-    'The ordinary chat screen lists collections for its "search in" picker. It needs a USE answer limited to collections shared with the assistant.'
+    'The ordinary chat screen lists collections for its \"search in\" picker. Before this is enforced it needs a USE answer limited to collections shared with the assistant.'
   ),
   'POST /api/rag/update-collection': ADMIN,
   'POST /api/rag/files/active': ADMIN,
@@ -223,10 +212,7 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'DELETE /api/system/services/links': ADMIN,
   'PUT /api/system/services/custom-url': ADMIN,
   'GET /api/system/services/:name/logs': ADMIN,
-  'GET /api/system/services/:name/stats': review(
-    'ADMIN',
-    'Container resource figures. Could count as safe basic status (USE) if the dashboard ever shows them.'
-  ),
+  'GET /api/system/services/:name/stats': ADMIN,
   'GET /api/system/services/:name/available-versions': ADMIN,
   'POST /api/system/services/update': ADMIN,
   'POST /api/system/services/auto-update': ADMIN,
@@ -251,10 +237,7 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'POST /api/zim/upload': ADMIN,
   'GET /api/zim/wikipedia': USE,
   'POST /api/zim/wikipedia/select': ADMIN,
-  'GET /api/zim/custom-libraries': review(
-    'ADMIN',
-    'Returns the saved library addresses, which an owner may have written with credentials in them.'
-  ),
+  'GET /api/zim/custom-libraries': ADMIN, // saved addresses may have credentials in them
   'POST /api/zim/custom-libraries': ADMIN,
   'DELETE /api/zim/custom-libraries/:id': ADMIN,
   'GET /api/zim/browse-library': ADMIN, // browses a saved custom library; see custom-libraries
@@ -304,15 +287,11 @@ const adminOnly: SettingAccess = { read: 'ADMIN', write: 'ADMIN' }
 export const SETTING_ACCESS: Partial<Record<KVStoreKey, SettingAccess>> = {
   'chat.suggestionsEnabled': shared,
   'chat.lastModel': open,
-  'ui.hasVisitedEasySetup': {
-    ...shared,
-    review:
-      'Written when Easy Setup is opened. Easy Setup is ADMIN, so the write should be too; confirm nothing else writes it.',
-  },
+  'ui.hasVisitedEasySetup': shared, // written only by Easy Setup, which is ADMIN
   'ui.theme': {
     ...open,
     review:
-      'Day/Night is meant to be a per-browser choice open to everyone. If this key is box-wide, one person changes it for all.',
+      'Day/Night is a per-browser choice, but the theme hook also writes this box-wide key. That write has to stop before a shared setting can be changed by ordinary use.',
   },
   'ui.serviceLogsUrl': adminOnly,
   'ui.librarySearchEnabled': shared,
@@ -322,7 +301,7 @@ export const SETTING_ACCESS: Partial<Record<KVStoreKey, SettingAccess>> = {
   'ai.remoteOllamaUrl': {
     ...adminOnly,
     review:
-      'Readable today because the chat screen uses it. Needs a reduced answer for ordinary use before the read can be closed.',
+      'The chat screen reads this today. Before the read is enforced, chat has to use GET /api/ollama/remote-status instead, so the address stays Admin-only.',
   },
   'ai.manageRemoteModels': adminOnly,
   'ai.ollamaFlashAttention': adminOnly,
@@ -346,9 +325,5 @@ export const SETTING_ACCESS: Partial<Record<KVStoreKey, SettingAccess>> = {
   'contentAutoUpdate.windowEnd': adminOnly,
   'contentAutoUpdate.cooloffHours': adminOnly,
   'contentAutoUpdate.maxBytesPerWindow': adminOnly,
-  'benchmark.rerunBannerDismissed': {
-    ...open,
-    review:
-      'Dismissing the banner hides it for everyone. Harmless, but it is a shared setting changed by ordinary use.',
-  },
+  'benchmark.rerunBannerDismissed': open,
 }
