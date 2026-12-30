@@ -140,6 +140,8 @@ const CountryPickerModal: React.FC<CountryPickerModalProps> = ({
       return
     }
 
+    // Drop the old estimate so it isn't shown or sent with Start Download during the debounce.
+    setPreflight(null)
     setErrorMessage(null)
     const abort = new AbortController()
     const timer = setTimeout(async () => {
@@ -153,6 +155,7 @@ const CountryPickerModal: React.FC<CountryPickerModalProps> = ({
         if (abort.signal.aborted || requestId !== preflightRequestIdRef.current) return
         if (!res) throw new Error('Preflight returned no data')
         setPreflight(res)
+        setErrorMessage(null) // clears "Still estimating size" if Start was pressed early
       } catch (err: any) {
         // An abort means a newer run of this effect (or unmount) took over. Leave
         // loading and the error alone so the stale request doesn't flash "canceled".
