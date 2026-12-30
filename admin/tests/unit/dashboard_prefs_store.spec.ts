@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { addPin, DEFAULT_DASHBOARD_PREFS } from '../../inertia/lib/dashboard_prefs.js'
+import {
+  addPin,
+  DEFAULT_DASHBOARD_PREFS,
+  missingPins,
+  removeMissingPins,
+} from '../../inertia/lib/dashboard_prefs.js'
 import {
   createDashboardPrefsStore,
   type PrefsReadResult,
@@ -146,6 +151,21 @@ test('rapid edits show at once, save one at a time and all land', async () => {
     clock24h: false,
   })
   assert.deepEqual(store.getState().prefs, final)
+})
+
+test('missing-pin cleanup keeps a new pin saved by another browser after the prompt', async () => {
+  const box = fakeBox(JSON.stringify({ ...SAVED, pinned: [...SAVED.pinned, 'service:gone'] }))
+  const store = createDashboardPrefsStore(box.io)
+  await store.load()
+  const missing = missingPins(store.getState().prefs.pinned, new Set(SAVED.pinned))
+
+  // Another browser saved a new link before this browser confirmed the removal.
+  const pinned = ['service:nomad_link_new', ...SAVED.pinned]
+  box.value = JSON.stringify({ ...SAVED, pinned: [...pinned, 'service:gone'] })
+  store.update(removeMissingPins(missing))
+  await settle()
+
+  assert.deepEqual(JSON.parse(box.value as string), { ...SAVED, pinned })
 })
 
 test('a change saved from another browser is kept, not overwritten by a stale copy', async () => {

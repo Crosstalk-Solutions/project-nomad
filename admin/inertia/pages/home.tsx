@@ -30,7 +30,14 @@ import StyledModal from '~/components/StyledModal'
 import { useState } from 'react'
 import classNames from 'classnames'
 import { useDashboardPrefs } from '~/hooks/useDashboardPrefs'
-import { addPin, MAX_PINNED_APPS, missingPins, movePin, removePin } from '~/lib/dashboard_prefs'
+import {
+  addPin,
+  MAX_PINNED_APPS,
+  missingPins,
+  movePin,
+  removeMissingPins,
+  removePin,
+} from '~/lib/dashboard_prefs'
 import DashboardHeader from '~/components/dashboard/DashboardHeader'
 import DashboardSidebar from '~/components/dashboard/DashboardSidebar'
 import { useInternetCheck } from '~/components/dashboard/HeaderWidgets'
@@ -328,7 +335,7 @@ export default function Home(props: {
   }
   const removeUnusedPins = () => {
     setPinLimitHit(false)
-    update((p) => ({ ...p, pinned: p.pinned.filter((id) => visibleIds.has(id)) }))
+    update(removeMissingPins(unusedPins))
   }
 
   // "Search all books" (#1519) searches through kiwix-serve, so it is offered only once the

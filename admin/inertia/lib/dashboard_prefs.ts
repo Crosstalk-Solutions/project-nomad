@@ -122,3 +122,11 @@ export function movePin(
 export function missingPins(pinned: readonly string[], visible: ReadonlySet<string>): string[] {
   return pinned.filter((p) => !visible.has(p))
 }
+
+// Apply only the removals offered in the prompt. Other browsers may have added pins since then.
+export function removeMissingPins(ids: readonly string[]) {
+  return (prefs: DashboardPrefs): DashboardPrefs => ({
+    ...prefs,
+    pinned: prefs.pinned.filter((id) => !ids.includes(id)),
+  })
+}
