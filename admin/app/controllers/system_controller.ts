@@ -605,7 +605,7 @@ export default class SystemController {
             is_user_modified: true,
             is_link_tile: true,
             link_color: payload.link_color ?? DEFAULT_LINK_TILE_COLOR,
-            category: 'Links',
+            category: payload.category ?? 'tools',
         })
 
         return response.status(201).send({ success: true, service_name: service.service_name })
@@ -641,7 +641,7 @@ export default class SystemController {
         service.display_order = payload.display_order ?? service.display_order ?? 90
         service.custom_url = normalized
         service.link_color = payload.link_color ?? service.link_color ?? DEFAULT_LINK_TILE_COLOR
-        await service.save()
+        await service.merge({ category: payload.category ?? service.category }).save()
 
         return response.send({ success: true })
     }

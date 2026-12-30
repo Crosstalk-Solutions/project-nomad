@@ -5,6 +5,7 @@ import {
   ListZimFilesResponse,
 } from '../../types/zim'
 import { ServiceSlim } from '../../types/services'
+import type { DashboardCategory } from '../../constants/dashboard_categories'
 import { FileEntry } from '../../types/files'
 import { AppAutoUpdateStatus, AutoUpdateStatus, CheckLatestVersionResult, ContentAutoUpdateStatus, SystemInformationResponse, SystemUpdateStatus } from '../../types/system'
 import { DownloadJobWithProgress, WikipediaState } from '../../types/downloads'
@@ -1307,6 +1308,7 @@ class API {
     icon?: string | null
     display_order?: number
     link_color?: string
+    category?: DashboardCategory
   }) {
     return catchInternal(async () => {
       const response = await this.client.post<{ success: boolean; service_name: string }>(
@@ -1325,6 +1327,7 @@ class API {
     icon?: string | null
     display_order?: number
     link_color?: string
+    category?: DashboardCategory
   }) {
     return catchInternal(async () => {
       const response = await this.client.put<{ success: boolean }>('/system/services/links', data)

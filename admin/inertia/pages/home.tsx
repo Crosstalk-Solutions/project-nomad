@@ -24,6 +24,7 @@ import api from '~/lib/api'
 import Alert from '~/components/Alert'
 import WhatsNewBanner from '~/components/WhatsNewBanner'
 import { SERVICE_NAMES } from '../../constants/service_names'
+import { dashboardCategory } from '../../constants/dashboard_categories'
 import LinkTileModal from '~/components/LinkTileModal'
 import LibrarySearch from '~/components/LibrarySearch'
 import StyledModal from '~/components/StyledModal'
@@ -49,6 +50,7 @@ import {
   SectionHeading,
   Tile,
   TileActions,
+  type TileVariant,
 } from '~/components/dashboard/DashboardTiles'
 
 // Built-in pages that sit next to the installed apps. Icons take a className so each
@@ -135,12 +137,11 @@ const builtIn = ({ Icon, ...rest }: BuiltIn): DashboardItem => ({
   renderIcon: (className) => <Icon className={className} stroke={1.8} />,
 })
 
-// Apps that are something you read or learn from go in the Grouped layout's Library.
-const LIBRARY_SERVICES = new Set<string>([
-  SERVICE_NAMES.KIWIX,
-  SERVICE_NAMES.KOLIBRI,
-  SERVICE_NAMES.KOLIBRI_GEN2,
-])
+const GROUP_VARIANTS: Record<DashboardGroup, TileVariant> = {
+  library: 'fill',
+  tools: 'card',
+  manage: 'slim',
+}
 
 const OFFLINE_NOTICE_KEY = 'nomad:offlineNoticeDismissed'
 
@@ -276,7 +277,7 @@ export default function Home(props: {
             <IconWifiOff className={className} />
           ),
         poweredBy: service.powered_by ?? null,
-        group: LIBRARY_SERVICES.has(service.service_name) ? 'library' : 'tools',
+        group: dashboardCategory(service.category),
         displayOrder: service.display_order ?? 100,
       })
     })
@@ -295,7 +296,7 @@ export default function Home(props: {
           <DynamicIcon icon={service.icon as DynamicIconName} className={className} />
         ),
         poweredBy: null,
-        group: 'link',
+        group: dashboardCategory(service.category),
         displayOrder: service.display_order ?? 90,
         linkTile: service,
       })
@@ -310,8 +311,11 @@ export default function Home(props: {
   )
   items.sort((a, b) => a.displayOrder - b.displayOrder)
 
-  const byGroup = (group: DashboardGroup) => items.filter((item) => item.group === group)
-  const apps = items.filter((item) => item.group === 'library' || item.group === 'tools')
+  const grouped = prefs.layout === 'grouped'
+  const byGroup = (group: DashboardGroup) =>
+    items.filter((item) => item.group === group && !(grouped && prefs.pinned.includes(item.id)))
+  const apps = items.filter((item) => item.group !== 'manage')
+  const manage = byGroup('manage')
   const pinnedItems = prefs.pinned
     .map((id) => items.find((item) => item.id === id))
     .filter((item): item is DashboardItem => Boolean(item))
@@ -369,7 +373,7 @@ export default function Home(props: {
             isLast: index === pinnedItems.length - 1,
           }
         : {}),
-      ...(tile && !inPinnedRow
+      ...(tile && (!inPinnedRow || grouped)
         ? {
             onEditLink: () => {
               setEditingTile(tile)
@@ -393,34 +397,29 @@ export default function Home(props: {
   const gridLgClass = 'grid gap-3.5 grid-cols-1 sm:grid-cols-[repeat(auto-fill,minmax(280px,1fr))]'
   const gridSmClass = 'grid gap-3.5 grid-cols-1 sm:grid-cols-[repeat(auto-fill,minmax(200px,1fr))]'
 
+  // A pin changes position only. Use the same category styling in both Grouped rows.
+  const tileFor = (item: DashboardItem, pinned = false) => {
+    const variant = grouped ? GROUP_VARIANTS[item.group] : 'fill'
+    return (
+      <Tile
+        key={item.id}
+        item={item}
+        variant={item.linkTile ? 'link' : variant}
+        big={pinned || (grouped && item.group === 'library')}
+        actions={actionsFor(item, pinned)}
+      />
+    )
+  }
+
   const pinnedRow = pinnedItems.length > 0 && (
     <section className="grid gap-3">
       <SectionHeading title="Pinned" note="Use the arrows to reorder" />
-      <div className={gridLgClass}>
-        {pinnedItems.map((item) => (
-          <Tile
-            key={item.id}
-            item={item}
-            variant={item.group === 'link' ? 'link' : 'fill'}
-            big
-            actions={actionsFor(item, true)}
-          />
-        ))}
-      </div>
+      <div className={gridLgClass}>{pinnedItems.map((item) => tileFor(item, true))}</div>
     </section>
   )
 
-  const tileFor = (item: DashboardItem, variant: 'fill' | 'card' | 'slim') => (
-    <Tile
-      key={item.id}
-      item={item}
-      variant={item.group === 'link' ? 'link' : variant}
-      actions={actionsFor(item)}
-    />
-  )
-
   let layoutBody: React.ReactNode
-  if (prefs.layout === 'grouped') {
+  if (grouped) {
     const library = byGroup('library')
     const tools = byGroup('tools')
     layoutBody = (
@@ -429,32 +428,22 @@ export default function Home(props: {
         {library.length > 0 && (
           <section className="grid gap-3">
             <SectionHeading title="Library" />
-            <div className={gridLgClass}>
-              {library.map((item) => (
-                <Tile key={item.id} item={item} variant="fill" big actions={actionsFor(item)} />
-              ))}
-            </div>
-          </section>
-        )}
-        {tools.length > 0 && (
-          <section className="grid gap-3">
-            <SectionHeading title="Tools" />
-            <div className={gridClass}>{tools.map((item) => tileFor(item, 'card'))}</div>
+            <div className={gridLgClass}>{library.map((item) => tileFor(item))}</div>
           </section>
         )}
         <section className="grid gap-3">
-          <SectionHeading title="Your links" note="Shortcuts NOMAD doesn't manage" />
+          {tools.length > 0 && <SectionHeading title="Tools" />}
           <div className={gridClass}>
-            {byGroup('link').map((item) => tileFor(item, 'card'))}
+            {tools.map((item) => tileFor(item))}
             <AddLinkTile onClick={openAddLink} />
           </div>
         </section>
-        <section className="grid gap-3">
-          <SectionHeading title="Manage this NOMAD" />
-          <div className={gridSmClass}>
-            {byGroup('manage').map((item) => tileFor(item, 'slim'))}
-          </div>
-        </section>
+        {manage.length > 0 && (
+          <section className="grid gap-3">
+            <SectionHeading title="Manage this NOMAD" />
+            <div className={gridSmClass}>{manage.map((item) => tileFor(item))}</div>
+          </section>
+        )}
       </>
     )
   } else if (prefs.layout === 'launcher') {
@@ -464,11 +453,11 @@ export default function Home(props: {
         <section className="grid gap-3">
           <SectionHeading title="All apps" />
           <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-[repeat(auto-fill,minmax(118px,1fr))]">
-            {[...apps, ...byGroup('link')].map((item) => (
+            {apps.map((item) => (
               <AppIcon key={item.id} item={item} actions={actionsFor(item)} />
             ))}
             <AddLinkTile onClick={openAddLink} compact />
-            {byGroup('manage').map((item) => (
+            {manage.map((item) => (
               <AppIcon key={item.id} item={item} actions={actionsFor(item)} />
             ))}
           </div>
@@ -480,11 +469,11 @@ export default function Home(props: {
       <>
         {pinnedRow}
         <div className={gridClass}>
-          {apps.map((item) => tileFor(item, 'fill'))}
-          {byGroup('link').map((item) => tileFor(item, 'fill'))}
+          {apps.map((item) => tileFor(item))}
           <AddLinkTile onClick={openAddLink} />
-          {byGroup('manage').map((item) => tileFor(item, 'fill'))}
         </div>
+        <hr className="m-0 border-border-default" />
+        <div className={gridClass}>{manage.map((item) => tileFor(item))}</div>
       </>
     )
   }

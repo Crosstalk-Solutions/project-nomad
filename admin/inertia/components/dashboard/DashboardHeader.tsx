@@ -29,25 +29,28 @@ export default function DashboardHeader({
   const { appVersion } = usePage().props as unknown as UsePageProps
   const { data: info } = useSystemInfo({})
   const hostname = info?.os?.hostname
+  const details = `${hostname ? `${hostname} · ` : ''}v${appVersion}`
 
   return (
-    <header className="relative z-30 flex items-center gap-3 border-b border-header-line bg-header px-3 py-2.5 sm:gap-4 sm:px-5 sm:py-3.5">
-      <Link href="/home" className="flex min-w-0 items-center gap-4 text-inherit no-underline">
+    <header className="relative z-30 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 border-b border-header-line bg-header px-2 py-2.5 sm:gap-x-4 sm:px-5 sm:py-3.5">
+      <Link
+        href="/home"
+        className="flex min-w-min flex-1 items-center gap-2 text-inherit no-underline sm:gap-4"
+      >
         <img
           src="/nomad-primary.svg"
           alt="Project NOMAD"
-          className="h-14 w-auto flex-none sm:h-20 lg:h-28"
+          className="h-10 w-auto flex-none min-[360px]:h-12 sm:h-20 lg:h-28"
         />
-        <span className="hidden min-w-0 md:grid">
-          <b className="whitespace-nowrap text-2xl font-bold leading-tight text-desert-green-foreground lg:text-[26px]">
+        <span className="flex-1">
+          <b className="block text-sm font-bold leading-tight text-desert-green-foreground min-[360px]:text-base sm:text-lg md:text-xl lg:text-[26px]">
             Command Center
           </b>
-          <small className="truncate font-mono text-xs text-desert-stone-dark">
-            {hostname ? `${hostname} · ` : ''}v{appVersion}
+          <small className="hidden w-0 min-w-full truncate font-mono text-xs lg:block text-desert-stone-dark">
+            <span title={details}>{details}</span>
           </small>
         </span>
       </Link>
-      <span className="flex-1" />
       <WidgetTray>
         {prefs.widgets.internet && <InternetWidget h24={prefs.clock24h} />}
         {prefs.widgets.downloads && <DownloadsWidget />}

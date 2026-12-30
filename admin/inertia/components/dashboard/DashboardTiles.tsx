@@ -11,9 +11,10 @@ import {
 } from '@tabler/icons-react'
 import classNames from 'classnames'
 import type { ServiceSlim } from '../../../types/services'
+import type { DashboardCategory } from '../../../constants/dashboard_categories'
 import { linkTileColor } from '../../../constants/link_tile_colors'
 
-export type DashboardGroup = 'library' | 'tools' | 'manage' | 'link'
+export type DashboardGroup = DashboardCategory | 'manage'
 
 export type DashboardItem = {
   /** Stable id used for pinning: "service:<name>" or "page:<path>". */
@@ -196,7 +197,10 @@ export function Tile({
         className={classNames(
           'grid h-full gap-x-3.5 gap-y-1 rounded-xl transition-all hover:-translate-y-px',
           slim
-            ? 'grid-cols-[auto_1fr] items-center px-3.5 py-3 pr-12'
+            ? classNames(
+                'grid-cols-[auto_1fr] items-center px-3.5 py-3',
+                actions.onMove ? 'pr-28' : 'pr-12'
+              )
             : classNames(
                 'grid-cols-[auto_1fr] content-start p-[18px] pb-10',
                 big ? 'min-h-[150px]' : 'min-h-[120px]'
@@ -228,7 +232,8 @@ export function Tile({
           <h3
             className={classNames(
               'm-0 font-semibold leading-tight',
-              big ? 'text-[19px]' : 'text-[17px]'
+              big ? 'text-[19px]' : 'text-[17px]',
+              actions.onEditLink && 'pr-12'
             )}
           >
             {item.label}
@@ -378,7 +383,7 @@ function TileControls({
 
 /** Launcher layout: an app-drawer icon. */
 export function AppIcon({ item, actions }: { item: DashboardItem; actions: TileActions }) {
-  const linkColor = item.group === 'link' ? linkTileColor(item.linkTile?.link_color) : null
+  const linkColor = item.linkTile ? linkTileColor(item.linkTile.link_color) : null
   return (
     <div className="group relative">
       <ItemLink
@@ -388,8 +393,8 @@ export function AppIcon({ item, actions }: { item: DashboardItem; actions: TileA
         <span
           className={classNames(
             'relative grid h-[52px] w-[52px] place-items-center rounded-[14px]',
-            item.group === 'link'
-              ? classNames('border-2 border-dashed', linkColor?.border, linkColor?.marker)
+            linkColor
+              ? classNames('border-2 border-dashed', linkColor.border, linkColor.marker)
               : item.group === 'manage'
                 ? 'border border-border-default bg-desert-white text-desert-green-foreground'
                 : 'bg-desert-green text-white'

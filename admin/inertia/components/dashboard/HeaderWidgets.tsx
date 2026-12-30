@@ -468,8 +468,14 @@ export function ClockWidget({
         />
       </div>
       <hr className="border-border-subtle" />
+      <Link
+        href="/settings/system#timezone"
+        className="text-sm font-semibold text-desert-green-foreground underline underline-offset-2"
+      >
+        Change timezone
+      </Link>
       <p className="m-0 text-xs text-text-secondary">
-        Shows the time zone of the device you&rsquo;re viewing on.
+        The clock uses this device&rsquo;s time zone.
       </p>
     </HeaderWidget>
   )
