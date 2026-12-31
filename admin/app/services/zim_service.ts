@@ -937,14 +937,36 @@ export class ZimService {
       throw new Error('Selected Wikipedia option has no download URL')
     }
 
+    // Kiwix deletes superseded builds, so the pinned URL can 404 between catalog refreshes.
+    // Resolve to the newest build of the same variant, as the curated tiers already do.
+    const pinned = CollectionManifestService.parseZimFilename(
+      filenameFromUrl(selectedOption.url, '.zim') ?? ''
+    )
+    const latest = pinned
+      ? await new KiwixCatalogService().getLatestForResources([
+          { resource_id: pinned.resource_id, resource_type: 'zim' },
+        ])
+      : null
+    const resolved = resolveZimDownload(
+      {
+        id: pinned?.resource_id ?? selectedOption.id,
+        version: pinned?.version ?? '',
+        title: selectedOption.name,
+        description: selectedOption.description,
+        url: selectedOption.url,
+        size_mb: selectedOption.size_mb,
+      },
+      latest?.get(`zim:${pinned?.resource_id}`) ?? null
+    )
+
     // Check if already downloading
-    const existingJob = await RunDownloadJob.getActiveByUrl(selectedOption.url)
+    const existingJob = await RunDownloadJob.getActiveByUrl(resolved.url)
     if (existingJob) {
       return { success: false, message: 'Download already in progress' }
     }
 
     // Extract filename from URL
-    const filename = filenameFromUrl(selectedOption.url, '.zim')
+    const filename = filenameFromUrl(resolved.url, '.zim')
     if (!filename) {
       throw new Error('Could not determine filename from URL')
     }
@@ -955,7 +977,7 @@ export class ZimService {
     let selection: WikipediaSelection
     if (currentSelection) {
       currentSelection.option_id = optionId
-      currentSelection.url = selectedOption.url
+      currentSelection.url = resolved.url
       currentSelection.filename = filename
       currentSelection.status = 'downloading'
       await currentSelection.save()
@@ -963,7 +985,7 @@ export class ZimService {
     } else {
       selection = await WikipediaSelection.create({
         option_id: optionId,
-        url: selectedOption.url,
+        url: resolved.url,
         filename: filename,
         status: 'downloading',
       })
@@ -971,13 +993,13 @@ export class ZimService {
 
     // Dispatch download job
     const result = await RunDownloadJob.dispatch({
-      url: selectedOption.url,
+      url: resolved.url,
       filepath,
       timeout: 30000,
       allowedMimeTypes: ZIM_MIME_TYPES,
       filetype: 'zim',
       title: selectedOption.name,
-      totalBytes: selectedOption.size_mb ? selectedOption.size_mb * 1024 * 1024 : undefined,
+      totalBytes: resolved.sizeBytes,
     })
 
     if (!result || !result.job) {
