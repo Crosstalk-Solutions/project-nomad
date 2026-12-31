@@ -562,16 +562,16 @@ class API {
     })()
   }
 
-  async cleanupFailedEmbedJobs(): Promise<{ message: string; cleaned: number; filesDeleted: number; filesKept: number } | undefined> {
+  async cleanupFailedEmbedJobs(): Promise<{ message: string; cleaned: number; filesDeleted: number; filesKept: number; filesUnlisted: number } | undefined> {
     return catchInternal(async () => {
-      const response = await this.client.delete<{ message: string; cleaned: number; filesDeleted: number; filesKept: number }>('/rag/failed-jobs')
+      const response = await this.client.delete<{ message: string; cleaned: number; filesDeleted: number; filesKept: number; filesUnlisted: number }>('/rag/failed-jobs')
       return response.data
     })()
   }
 
-  async cancelAllEmbedJobs(): Promise<{ message: string; cancelled: number; filesDeleted: number; filesKept: number } | undefined> {
+  async cancelAllEmbedJobs(): Promise<{ message: string; cancelled: number; stillRunning: number; filesDeleted: number; filesKept: number; filesUnlisted: number } | undefined> {
     return catchInternal(async () => {
-      const response = await this.client.delete<{ message: string; cancelled: number; filesDeleted: number; filesKept: number }>('/rag/jobs')
+      const response = await this.client.delete<{ message: string; cancelled: number; stillRunning: number; filesDeleted: number; filesKept: number; filesUnlisted: number }>('/rag/jobs')
       return response.data
     })()
   }

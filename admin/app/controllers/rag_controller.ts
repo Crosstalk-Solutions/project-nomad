@@ -10,14 +10,7 @@ import { basename } from 'node:path'
 import { deleteFileSchema, embedFileSchema, estimateBatchSchema, fileSourceSchema, getJobStatusSchema } from '#validators/rag'
 import logger from '@adonisjs/core/services/logger'
 import { sanitizeCollectionName } from '../../constants/kb_collections.js'
-
-/** Clearing jobs never removes a user's document, so say where the documents went. */
-function keptFilesNote(filesKept: number): string {
-  if (filesKept <= 0) return ''
-  return filesKept === 1
-    ? ' The uploaded file was kept and is listed under Stored Files.'
-    : ` The ${filesKept} uploaded files were kept and are listed under Stored Files.`
-}
+import { keptDocumentsNote, stillRunningNote } from '../utils/kb_job_outcome.js'
 
 @inject()
 export default class RagController {
@@ -219,7 +212,7 @@ export default class RagController {
   public async cleanupFailedJobs({ response }: HttpContext) {
     const result = await EmbedFileJob.cleanupFailedJobs()
     return response.status(200).json({
-      message: `Cleaned up ${result.cleaned} failed job${result.cleaned !== 1 ? 's' : ''}.${keptFilesNote(result.filesKept)}`,
+      message: `Cleaned up ${result.cleaned} failed job${result.cleaned !== 1 ? 's' : ''}.${keptDocumentsNote(result)}`,
       ...result,
     })
   }
@@ -227,7 +220,7 @@ export default class RagController {
   public async cancelAllJobs({ response }: HttpContext) {
     const result = await EmbedFileJob.cancelAllJobs()
     return response.status(200).json({
-      message: `Cancelled ${result.cancelled} job${result.cancelled !== 1 ? 's' : ''}.${keptFilesNote(result.filesKept)}`,
+      message: `Cancelled ${result.cancelled} job${result.cancelled !== 1 ? 's' : ''}.${stillRunningNote(result.stillRunning)}${keptDocumentsNote(result)}`,
       ...result,
     })
   }
