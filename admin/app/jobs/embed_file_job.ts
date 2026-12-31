@@ -7,8 +7,10 @@ import { OllamaService } from '#services/ollama_service'
 import KbIngestState from '#models/kb_ingest_state'
 import { createHash } from 'crypto'
 import logger from '@adonisjs/core/services/logger'
-import fs from 'node:fs/promises'
+import { join } from 'node:path'
 import { ZIM_BATCH_SIZE } from '../../constants/zim_extraction.js'
+import { ZIM_STORAGE_PATH } from '../utils/fs.js'
+import { classifyJobFile, isInDurableRoot, releaseJobFiles } from '../utils/kb_source_ownership.js'
 
 export interface EmbedFileJobParams {
   filePath: string
@@ -17,7 +19,11 @@ export interface EmbedFileJobParams {
   // Batch processing for large ZIM files
   batchOffset?: number  // Current batch offset (for ZIM files)
   totalArticles?: number // Total articles in ZIM (for progress tracking)
-  isFinalBatch?: boolean // Whether this is the last batch (prevents premature deletion)
+  // Asks for the file to be removed once embedding finishes. Honoured only for a
+  // job-owned temporary: a file outside every durable root (uploads, ZIM library,
+  // NOMAD docs). A user's document is never removed by a job, whatever this says.
+  // See utils/kb_source_ownership.ts.
+  isFinalBatch?: boolean
   // Running total of chunks embedded across prior batches in this dispatch chain.
   // Carried forward so the final batch can persist an accurate `chunks_embedded`
   // count via KbIngestState.markIndexed (see #933 -- without this, only the last
@@ -43,6 +49,20 @@ export class EmbedFileJob {
   // starve during long multi-batch ZIM ingestions. Skipped entirely when the
   // embedding model is GPU-offloaded — see OllamaService.isEmbeddingGpuAccelerated().
   static readonly CPU_BATCH_DELAY_MS = 1000
+
+  /** Where user-owned documents live. A job may read these and never remove them. */
+  static uploadsRoot(): string {
+    return join(process.cwd(), RagService.UPLOADS_STORAGE_PATH)
+  }
+
+  static durableSourceRoots(): string[] {
+    return [
+      EmbedFileJob.uploadsRoot(),
+      join(process.cwd(), ZIM_STORAGE_PATH),
+      join(process.cwd(), 'docs'),
+      join(process.cwd(), 'README.md'),
+    ]
+  }
 
   static getJobId(filePath: string): string {
     return createHash('sha256').update(filePath).digest('hex').slice(0, 16)
@@ -143,9 +163,12 @@ export class EmbedFileJob {
         }
       }
 
-      // Process and embed the file
-      // Only allow deletion if explicitly marked as final batch
-      const allowDeletion = job.data.isFinalBatch === true
+      // Process and embed the file.
+      // Removal after embedding is for job-owned temporaries only. A document in
+      // uploads, the ZIM library or NOMAD's docs stays on disk even if the job
+      // data asks otherwise.
+      const allowDeletion =
+        (await classifyJobFile(job.data, EmbedFileJob.durableSourceRoots())) === 'job_temporary'
       const result = await ragService.processAndEmbedFile(
         filePath,
         allowDeletion,
@@ -479,31 +502,58 @@ export class EmbedFileJob {
       }))
   }
 
-  static async cleanupFailedJobs(): Promise<{ cleaned: number; filesDeleted: number }> {
+  /** Remove failed jobs from the queue. The documents they pointed at are kept.
+   *
+   *  A failed embed says the job could not finish, not that the user wants the
+   *  document gone. "Failed" here also covers jobs that are only waiting for
+   *  their next automatic retry (for example while Ollama is still starting), so
+   *  removing the file used to destroy uploads that were about to succeed.
+   *
+   *  Each kept upload is recorded as `failed`, which gives it a row in Stored
+   *  Files with Retry and Delete, and stops the next sync from queueing it
+   *  again straight away. */
+  static async cleanupFailedJobs(): Promise<{
+    cleaned: number
+    filesDeleted: number
+    filesKept: number
+  }> {
     const queueService = QueueService.getInstance()
     const queue = queueService.getQueue(this.queue)
     const allJobs = await queue.getJobs(['waiting', 'delayed', 'failed'])
     const failedJobs = allJobs.filter((job) => (job.data as any).status === 'failed')
 
-    let cleaned = 0
-    let filesDeleted = 0
+    const { filesDeleted, keptSources } = await releaseJobFiles(
+      failedJobs.map((job) => job.data as EmbedFileJobParams),
+      EmbedFileJob.durableSourceRoots()
+    )
 
+    let cleaned = 0
+    const lastError = new Map<string, string>()
     for (const job of failedJobs) {
-      const filePath = (job.data as EmbedFileJobParams).filePath
-      if (filePath && filePath.includes(RagService.UPLOADS_STORAGE_PATH)) {
-        try {
-          await fs.unlink(filePath)
-          filesDeleted++
-        } catch {
-          // File may already be deleted — that's fine
-        }
-      }
+      const data = job.data as EmbedFileJobParams & { error?: string }
+      if (data.filePath) lastError.set(data.filePath, data.error || 'Embedding failed')
       await job.remove()
       cleaned++
     }
 
-    logger.info(`[EmbedFileJob] Cleaned up ${cleaned} failed jobs, deleted ${filesDeleted} files`)
-    return { cleaned, filesDeleted }
+    const uploadsKept = keptSources.filter((path) =>
+      isInDurableRoot(path, [EmbedFileJob.uploadsRoot()])
+    )
+    for (const path of uploadsKept) {
+      try {
+        await KbIngestState.markFailed(path, lastError.get(path) || 'Embedding failed')
+      } catch (stateErr) {
+        logger.warn(
+          `[EmbedFileJob] Kept ${path} but could not record its failed state: %s`,
+          stateErr instanceof Error ? stateErr.message : String(stateErr)
+        )
+      }
+    }
+
+    logger.info(
+      `[EmbedFileJob] Cleaned up ${cleaned} failed jobs, kept ${uploadsKept.length} uploaded files, removed ${filesDeleted} temporary files`
+    )
+    return { cleaned, filesDeleted, filesKept: uploadsKept.length }
   }
 
   /** Unconditionally clear every embedding job regardless of state.
@@ -513,37 +563,57 @@ export class EmbedFileJob {
    *  reached 'failed') unreachable from the UI — the operator's only recourse was
    *  flushing Redis by hand. This wipes the whole queue, including a locked active
    *  job, via obliterate({ force: true }) (plain obliterate/job.remove throw on a
-   *  locked job). It touches only Redis, so it is safe while Qdrant/Ollama are
-   *  offline — which is exactly when jobs pile up and wedge. */
-  static async cancelAllJobs(): Promise<{ cancelled: number; filesDeleted: number }> {
+   *  locked job). The queue work touches only Redis, so it is safe while
+   *  Qdrant/Ollama are offline — which is exactly when jobs pile up and wedge.
+   *
+   *  Cancelling stops the work. It does not delete the documents: uploads, ZIMs
+   *  and NOMAD docs stay on disk, and only job-owned temporaries are removed.
+   *  A kept upload that has no ingest-state row yet gets one (`pending_decision`,
+   *  shown as "Not Indexed" with an Index button) so it stays visible in Stored
+   *  Files and can be indexed again or deleted there. Existing rows are left as
+   *  they are. */
+  static async cancelAllJobs(): Promise<{
+    cancelled: number
+    filesDeleted: number
+    filesKept: number
+  }> {
     const queueService = QueueService.getInstance()
     const queue = queueService.getQueue(this.queue)
     const jobs = await queue.getJobs(['waiting', 'active', 'delayed', 'paused', 'failed'])
-
-    let filesDeleted = 0
-    for (const job of jobs) {
-      const filePath = (job.data as EmbedFileJobParams).filePath
-      // Same guard as cleanupFailedJobs: only delete user uploads, never ZIM
-      // library files or Nomad docs that live outside the uploads path.
-      if (filePath && filePath.includes(RagService.UPLOADS_STORAGE_PATH)) {
-        try {
-          await fs.unlink(filePath)
-          filesDeleted++
-        } catch {
-          // File may already be deleted — that's fine
-        }
-      }
-    }
+    const jobData = jobs.map((job) => job.data as EmbedFileJobParams)
 
     const cancelled = jobs.length
 
     // force: true removes the locked/active job too. An in-flight worker may keep
     // running its current batch in memory; the self-exists guard in handle()
     // prevents it from dispatching a continuation back into the cleared queue.
+    // Its document is still on disk, so if it does finish, the state it records
+    // describes a file that exists.
     await queue.obliterate({ force: true })
 
-    logger.info(`[EmbedFileJob] Cancelled ${cancelled} jobs, deleted ${filesDeleted} files`)
-    return { cancelled, filesDeleted }
+    const { filesDeleted, keptSources } = await releaseJobFiles(
+      jobData,
+      EmbedFileJob.durableSourceRoots()
+    )
+
+    const uploadsKept = keptSources.filter((path) =>
+      isInDurableRoot(path, [EmbedFileJob.uploadsRoot()])
+    )
+    for (const path of uploadsKept) {
+      try {
+        await KbIngestState.getOrCreate(path)
+      } catch (stateErr) {
+        logger.warn(
+          `[EmbedFileJob] Kept ${path} but could not record it for Stored Files: %s`,
+          stateErr instanceof Error ? stateErr.message : String(stateErr)
+        )
+      }
+    }
+
+    logger.info(
+      `[EmbedFileJob] Cancelled ${cancelled} jobs, kept ${uploadsKept.length} uploaded files, removed ${filesDeleted} temporary files`
+    )
+    return { cancelled, filesDeleted, filesKept: uploadsKept.length }
   }
 
   static async getStatus(filePath: string): Promise<{
