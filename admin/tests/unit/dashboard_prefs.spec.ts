@@ -13,6 +13,8 @@ import {
 const ids = (n: number) => Array.from({ length: n }, (_, i) => `service:app${i + 1}`)
 
 test('parseDashboardPrefs: unset, malformed and non-object values give the defaults', () => {
+  assert.equal(DEFAULT_DASHBOARD_PREFS.layout, 'grouped')
+  assert.equal(DEFAULT_DASHBOARD_PREFS.sidebar.enabled, true)
   for (const raw of [undefined, null, '', 'not json', '[]', '42', [], 7]) {
     assert.deepEqual(parseDashboardPrefs(raw), DEFAULT_DASHBOARD_PREFS)
   }

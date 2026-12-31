@@ -20,15 +20,14 @@ export type DashboardPrefs = {
 /**
  * Defaults for an install that has never saved a preference. Decided 2026-11-09:
  * upgraded installs get Grid with the sidebar off, so the dashboard stays close to
- * what they know; new installs get Grouped with the sidebar on. Telling the two apart
- * needs a migration that writes Grid/off for existing installs (not built yet), so
- * until then an unset value gets the upgrade default.
+ * what they know; new installs get Grouped with the sidebar on. The migration
+ * writes Grid/off for existing installs that have not saved dashboard preferences.
  */
 export const DEFAULT_DASHBOARD_PREFS: DashboardPrefs = {
-  layout: 'grid',
+  layout: 'grouped',
   pinned: [],
   widgets: { internet: true, downloads: true, storage: true, clock: true },
-  sidebar: { enabled: false, side: 'right' },
+  sidebar: { enabled: true, side: 'right' },
   clock24h: false,
 }
 
