@@ -10,6 +10,7 @@ const tiles = await read('components/dashboard/DashboardTiles.tsx')
 const widgets = await read('components/dashboard/HeaderWidgets.tsx')
 const header = await read('components/dashboard/DashboardHeader.tsx')
 const sidebar = await read('components/dashboard/DashboardSidebar.tsx')
+const themeToggle = await read('components/ThemeToggle.tsx')
 
 const dayBlock = css.match(/@theme\s*\{(?<tokens>[\s\S]*?)\n\}/)?.groups?.tokens
 const nightBlock = css.match(/\[data-theme="dark"\]\s*\{(?<tokens>[\s\S]*?)\n\}/)?.groups?.tokens
@@ -56,6 +57,20 @@ function assertReadable(theme: Theme, what: string, foreground: number[], backgr
 
 for (const theme of ['day', 'night'] as const) {
   const t = (name: string) => channels(token(theme, name))
+
+  test(`${theme}: both Add a link variants and the footer theme label are readable on sand`, () => {
+    const addLink = tiles.slice(
+      tiles.indexOf('export function AddLinkTile'),
+      tiles.indexOf('export function SectionHeading')
+    )
+    const buttons = [...(addLink + themeToggle).matchAll(/<button\b[^]*?className="([^"]+)"/g)]
+    assert.equal(buttons.length, 3)
+    for (const [, classes] of buttons) {
+      const color = classes.match(/\btext-((?:desert-|text-)[\w-]+)(?=\s|$)/)?.[1]
+      assert.ok(color, 'expected a theme text token')
+      assertReadable(theme, color, t(color), t('desert-sand'))
+    }
+  })
 
   test(`${theme}: accent badges (download count, Start here) are readable`, () => {
     assertReadable(

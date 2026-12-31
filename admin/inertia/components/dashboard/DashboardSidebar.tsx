@@ -62,7 +62,9 @@ export default function DashboardSidebar({ h24 }: { h24: boolean }) {
         </div>
         <div className="flex justify-between gap-2 text-sm">
           <span>Version</span>
-          <span className={meta}>v{appVersion}</span>
+          <span className={classNames(meta, 'min-w-0 text-right [overflow-wrap:anywhere]')}>
+            v{appVersion}
+          </span>
         </div>
         {updateInfo?.updateAvailable && status !== 'offline' && (
           <Link

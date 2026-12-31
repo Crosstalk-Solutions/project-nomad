@@ -2,11 +2,29 @@ import * as assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 
-// Source-level guards for two layout defects. They pin the fix in place; they are not
+// Source-level guards for layout defects. They pin the fixes in place; they are not
 // a substitute for a pointer and touch test in a browser.
 const read = (path: string) => readFile(new URL(`../../inertia/${path}`, import.meta.url), 'utf8')
 const tiles = await read('components/dashboard/DashboardTiles.tsx')
 const widgets = await read('components/dashboard/HeaderWidgets.tsx')
+const home = await read('pages/home.tsx')
+const sidebar = await read('components/StyledSidebar.tsx')
+
+test('Grid labels the main list only when a visible pinned row precedes it', () => {
+  assert.match(home, /const pinnedRow = pinnedItems\.length > 0/)
+  assert.match(
+    home,
+    /\{pinnedRow && \(\s*<div className="col-span-full">\s*<SectionHeading title="All apps"/
+  )
+})
+
+test('mobile navigation has a name and exposes the open state of its dialog', () => {
+  assert.match(
+    sidebar,
+    /<button[^>]*aria-label="Open navigation"[^>]*aria-expanded=\{sidebarOpen\}/
+  )
+  assert.match(sidebar, /<Dialog open=\{sidebarOpen\}/)
+})
 
 test('Launcher: link edit and remove controls do not share a corner with the pin', () => {
   // Launcher ("app") tiles pin at the top right, so link controls go top left there.

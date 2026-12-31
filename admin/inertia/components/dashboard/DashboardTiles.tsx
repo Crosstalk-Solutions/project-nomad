@@ -38,7 +38,7 @@ export type TileVariant = 'fill' | 'card' | 'slim' | 'link'
 
 export type TileActions = {
   pinned: boolean
-  onTogglePin: () => void
+  onTogglePin: React.MouseEventHandler<HTMLButtonElement>
   /** False while the saved dashboard settings are loading or could not be read. */
   canEdit: boolean
   offline: boolean
@@ -83,7 +83,7 @@ function PinButton({
 }: {
   item: DashboardItem
   pinned: boolean
-  onToggle: () => void
+  onToggle: TileActions['onTogglePin']
   disabled?: boolean
   className?: string
 }) {
@@ -92,6 +92,7 @@ function PinButton({
     <button
       type="button"
       onClick={onToggle}
+      data-pin-id={item.id}
       disabled={disabled}
       aria-pressed={pinned}
       aria-label={`${pinned ? 'Unpin' : 'Pin'} ${item.label}`}
@@ -426,7 +427,7 @@ export function AddLinkTile({ onClick, compact }: { onClick: () => void; compact
       <button
         type="button"
         onClick={onClick}
-        className="grid justify-items-center gap-2 rounded-xl px-2 pb-3 pt-3.5 text-center text-[13px] font-semibold leading-tight text-text-secondary hover:bg-surface-primary hover:text-text-primary cursor-pointer"
+        className="grid justify-items-center gap-2 rounded-xl px-2 pb-3 pt-3.5 text-center text-[13px] font-semibold leading-tight text-desert-stone-dark hover:bg-surface-primary hover:text-text-primary cursor-pointer"
       >
         <span className="grid h-[52px] w-[52px] place-items-center rounded-[14px] border-2 border-dashed border-border-default">
           <IconPlus size={24} />
@@ -439,7 +440,7 @@ export function AddLinkTile({ onClick, compact }: { onClick: () => void; compact
     <button
       type="button"
       onClick={onClick}
-      className="grid min-h-[120px] grid-cols-[auto_1fr] content-start gap-x-3.5 gap-y-1 rounded-xl border-2 border-dashed border-border-default bg-transparent p-[18px] text-left text-text-secondary transition-colors hover:border-desert-green-foreground hover:text-text-primary cursor-pointer"
+      className="grid min-h-[120px] grid-cols-[auto_1fr] content-start gap-x-3.5 gap-y-1 rounded-xl border-2 border-dashed border-border-default bg-transparent p-[18px] text-left text-desert-stone-dark transition-colors hover:border-desert-green-foreground hover:text-text-primary cursor-pointer"
     >
       <span className="row-span-2 grid h-[46px] w-[46px] place-items-center rounded-[10px] border border-dashed border-border-default">
         <IconPlus size={24} />

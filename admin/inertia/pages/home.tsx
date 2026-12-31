@@ -28,7 +28,7 @@ import { dashboardCategory } from '../../constants/dashboard_categories'
 import LinkTileModal from '~/components/LinkTileModal'
 import LibrarySearch from '~/components/LibrarySearch'
 import StyledModal from '~/components/StyledModal'
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import classNames from 'classnames'
 import { useDashboardPrefs } from '~/hooks/useDashboardPrefs'
 import {
@@ -325,17 +325,28 @@ export default function Home(props: {
   const visibleIds = new Set(items.map((item) => item.id))
   const unusedPins = missingPins(prefs.pinned, visibleIds)
 
-  const togglePin = (id: string) => {
-    if (prefs.pinned.includes(id)) {
-      setPinLimitHit(false)
-      update((p) => ({ ...p, pinned: removePin(p.pinned, id) }))
-      return
-    }
-    if (addPin(prefs.pinned, id).outcome === 'full') {
+  // Grouped moves the tile. In the other layouts the main list stays mounted,
+  // so only an unpin from the top row needs to transfer keyboard focus.
+  const focusPin = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    const id = focusPin.current
+    if (!id) return
+    focusPin.current = null
+    document.querySelector<HTMLButtonElement>(`[data-pin-id="${CSS.escape(id)}"]`)?.focus()
+  }, [prefs.pinned])
+
+  const togglePin = (id: string, transferFocus: boolean) => {
+    const pinned = prefs.pinned.includes(id)
+    if (!pinned && addPin(prefs.pinned, id).outcome === 'full') {
       setPinLimitHit(true)
       return
     }
-    update((p) => ({ ...p, pinned: addPin(p.pinned, id).pinned }))
+    if (transferFocus) focusPin.current = id
+    if (pinned) setPinLimitHit(false)
+    update((p) => ({
+      ...p,
+      pinned: pinned ? removePin(p.pinned, id) : addPin(p.pinned, id).pinned,
+    }))
   }
   const removeUnusedPins = () => {
     setPinLimitHit(false)
@@ -362,7 +373,7 @@ export default function Home(props: {
     const index = pinnedItems.findIndex((pinned) => pinned.id === item.id)
     return {
       pinned: prefs.pinned.includes(item.id),
-      onTogglePin: () => togglePin(item.id),
+      onTogglePin: (event) => togglePin(item.id, event.detail === 0 && (grouped || inPinnedRow)),
       canEdit,
       offline,
       ...(inPinnedRow
@@ -469,6 +480,11 @@ export default function Home(props: {
       <>
         {pinnedRow}
         <div className={gridClass}>
+          {pinnedRow && (
+            <div className="col-span-full">
+              <SectionHeading title="All apps" />
+            </div>
+          )}
           {apps.map((item) => tileFor(item))}
           <AddLinkTile onClick={openAddLink} />
         </div>
