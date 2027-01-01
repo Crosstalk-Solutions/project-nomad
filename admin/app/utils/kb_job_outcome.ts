@@ -60,6 +60,6 @@ export function keptDocumentsNote({ filesKept, filesUnlisted }: KeptDocuments): 
 export function stillRunningNote(stillRunning: number): string {
   if (stillRunning <= 0) return ''
   return stillRunning === 1
-    ? ' 1 job was already running. It will finish its current file, or the current batch of a large ZIM, and then stop.'
-    : ` ${stillRunning} jobs were already running. Each will finish its current file, or the current batch of a large ZIM, and then stop.`
+    ? ' 1 job was already running and was left in place. It finishes its current file, or the current batch of a large ZIM, and then stops. If it is still listed after a restart, it clears on its own in about 30 minutes and can then be cancelled.'
+    : ` ${stillRunning} jobs were already running and were left in place. Each finishes its current file, or the current batch of a large ZIM, and then stops. Any still listed after a restart clear on their own in about 30 minutes and can then be cancelled.`
 }

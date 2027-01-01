@@ -532,6 +532,80 @@ test('late worker: a job that fails after being cancelled is not retried', async
   assert.equal(existsSync(file), true)
 })
 
+/** Runs `during` once, right after Cancel All or Clean Up Failed has read its list of jobs. */
+async function afterSnapshot(during: () => Promise<void>, action: () => Promise<any>) {
+  const realGetJobs = queue.getJobs.bind(queue)
+  let fired = false
+  queue.getJobs = async (...args: any[]) => {
+    const listed = await realGetJobs(...args)
+    if (!fired && Array.isArray(args[0]) && args[0].includes('failed')) {
+      fired = true
+      await during()
+    }
+    return listed
+  }
+  try {
+    const result = await action()
+    assert.equal(fired, true)
+    return result
+  } finally {
+    queue.getJobs = realGetJobs
+  }
+}
+
+test('a final ZIM batch that finishes while Cancel All is sweeping stays indexed and is not counted', async () => {
+  const file = await put(zims, 'finishes-during-sweep.zim')
+  world.embed = async () => ({
+    success: true,
+    message: 'ok',
+    chunks: 2,
+    hasMoreBatches: false,
+    articlesProcessed: 50,
+  })
+  // The last batch of a chain whose earlier batches stored 10 chunks.
+  await EmbedFileJob.dispatch({
+    filePath: file,
+    fileName: 'finishes-during-sweep.zim',
+    batchOffset: 250,
+    totalArticles: 300,
+    chunksSoFar: 10,
+  })
+
+  const result = await afterSnapshot(
+    async () => {
+      await startWorker()
+      await until('final batch recorded', () => world.states.get(file)?.state === 'indexed')
+      await until('queue idle', idle)
+    },
+    () => EmbedFileJob.cancelAllJobs()
+  )
+
+  assert.equal(result.cancelled, 0, 'a job that finished was not cancelled')
+  assert.equal(result.filesKept, 0)
+  assert.equal(world.states.get(file)?.state, 'indexed')
+  assert.equal(world.states.get(file)?.chunks_embedded, 12)
+})
+
+test('a job another request already removed is not counted a second time', async () => {
+  const file = await put(uploads, 'two-cancels.txt')
+  await EmbedFileJob.dispatch({ filePath: file, fileName: 'two-cancels.txt' })
+
+  let inner: any
+  const outer = await afterSnapshot(
+    async () => {
+      inner = await EmbedFileJob.cancelAllJobs()
+    },
+    () => EmbedFileJob.cancelAllJobs()
+  )
+
+  assert.equal(inner.cancelled, 1)
+  assert.equal(inner.filesKept, 1)
+  assert.equal(outer.cancelled, 0)
+  assert.equal(outer.filesKept, 0)
+  assert.equal(world.states.get(file)?.state, 'pending_decision')
+  assert.equal(existsSync(file), true)
+})
+
 test('a job queued after a cancel is new work and runs to the end', async () => {
   const file = await put(zims, 'queued-after-cancel.zim')
   world.embed = async (_path, batchOffset) =>

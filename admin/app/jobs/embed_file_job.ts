@@ -561,11 +561,19 @@ export class EmbedFileJob {
   }
 
   /** Remove queued jobs one at a time. A job that a worker is running is locked
-   *  and cannot be removed this way; it is skipped, never forced. */
+   *  and cannot be removed this way; it is skipped, never forced.
+   *
+   *  The list was read a moment ago, so each job's state is read again first. A
+   *  job that has finished since then, or that another request already removed,
+   *  was not cancelled, but BullMQ would "remove" it without complaint. Counting
+   *  it would report work as cancelled that was not, and would mark a ZIM whose
+   *  last batch had just finished as half embedded. */
   private static async removeQueued(jobs: Job[]): Promise<Job[]> {
     const removed: Job[] = []
     for (const job of jobs) {
       try {
+        const state = await job.getState()
+        if (state === 'completed' || state === 'unknown') continue
         await job.remove()
         removed.push(job)
       } catch (err) {
@@ -720,13 +728,21 @@ export class EmbedFileJob {
    *  discarded any upload that arrived while the wipe was in progress. Instead
    *  the cancel time is recorded and the running job reads it: it finishes the
    *  file or batch in hand, records the result, queues no further batch and does
-   *  not retry. `stillRunning` reports how many jobs that applies to. A job that
-   *  only looked active because its worker died is released by BullMQ's stalled
-   *  check and can then be cancelled like any other.
+   *  not retry. `stillRunning` reports how many jobs that applies to.
+   *
+   *  A job whose worker died (the server restarted mid-embed) also counts as
+   *  running, because it still holds its lock. Nothing forces it out. The lock
+   *  lasts up to 30 minutes (see queue_stall_options.ts); once it runs out the
+   *  worker's stalled check fails the job, and Cancel All or Clean Up Failed then
+   *  removes it like any other. A worker that is alive but stuck keeps its lock,
+   *  so that case needs a restart first, then the same wait.
    *
    *  A job added while this runs is either removed with the rest or left in the
-   *  queue to be processed normally. It cannot lose both its job and its place in
-   *  Stored Files.
+   *  queue. It cannot lose both its job and its place in Stored Files. Two narrow
+   *  timing cases are accepted: a job that starts during the sweep is treated as
+   *  cancelled (a ZIM stops after its first batch and shows Stalled), and a batch
+   *  that queues its successor at the same instant as the sweep can carry on,
+   *  still visible, until Cancel All is pressed again.
    *
    *  `filesDeleted` is always 0 and is kept only so existing API clients keep
    *  working. See recordKeptDocuments for what is recorded. */

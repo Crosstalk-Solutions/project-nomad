@@ -526,8 +526,8 @@ export default function KnowledgeBaseModal({
       >
         <p className="text-text-primary">
           This removes <strong>every</strong> embedding job that is waiting, retrying or failed.
-          A file that is being embedded right now finishes first (a large ZIM stops after its
-          current batch), and then nothing further is queued. No files are deleted. Your
+          A file that is being embedded right now is left to finish (a large ZIM stops after its
+          current batch). No files are deleted. Your
           documents stay under Stored Files, where you can index them again or delete them.
           Files that already finished embedding are not affected. Are you sure you want to
           proceed?

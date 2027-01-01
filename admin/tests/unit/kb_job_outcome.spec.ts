@@ -60,8 +60,13 @@ test('the note only says "listed" for documents that were recorded', () => {
 
 test('the running note says the work finishes rather than claiming it stopped', () => {
   assert.equal(stillRunningNote(0), '')
-  assert.match(stillRunningNote(1), /1 job was already running\. It will finish/)
-  assert.match(stillRunningNote(4), /4 jobs were already running\. Each will finish/)
+  assert.match(stillRunningNote(1), /1 job was already running and was left in place\. It finishes/)
+  assert.match(
+    stillRunningNote(4),
+    /4 jobs were already running and were left in place\. Each finishes/
+  )
+  // A job left over from a restart is not running at all: say how it clears.
+  for (const n of [1, 4]) assert.match(stillRunningNote(n), /after a restart.*about 30 minutes/)
 })
 
 // ---- source guards -----------------------------------------------------------
