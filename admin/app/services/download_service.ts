@@ -77,6 +77,10 @@ export class DownloadService {
         lastProgressTime: parsed.lastProgressTime,
         status: state,
         failedReason: job.failedReason || undefined,
+        statusMessage:
+          state === 'delayed' && job.failedReason
+            ? `NOMAD will keep retrying automatically. Last error: ${job.failedReason}`
+            : undefined,
       }
     })
 
@@ -94,6 +98,10 @@ export class DownloadService {
         lastProgressTime: parsed.lastProgressTime,
         status: state,
         failedReason: job.failedReason || undefined,
+        statusMessage:
+          state === 'delayed' && job.failedReason
+            ? `NOMAD will keep retrying automatically. Last error: ${job.failedReason}`
+            : undefined,
       }
     })
 
@@ -108,6 +116,10 @@ export class DownloadService {
       filetype: 'model',
       status: state,
       failedReason: job.failedReason || undefined,
+      statusMessage:
+        state === 'delayed' && job.failedReason
+          ? `NOMAD will keep retrying automatically. Last error: ${job.failedReason}`
+          : undefined,
     }))
 
     // FDA drug dataset — DOWNLOAD phase only, collapsed to ONE card. The job fans
