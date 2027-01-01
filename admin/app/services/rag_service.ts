@@ -1492,7 +1492,7 @@ export class RagService {
     const collections = new Set<string>()
     for (const hit of facetResult.hits) {
       // The reserved eval tag is internal; never offer it in a subject picker.
-      if (typeof hit.value === 'string' && hit.value !== KB_EVAL_COLLECTION) {
+      if (hit.count > 0 && typeof hit.value === 'string' && hit.value !== KB_EVAL_COLLECTION) {
         collections.add(hit.value)
       }
     }
