@@ -27,6 +27,7 @@ import KVStore from '#models/kv_store'
 import KbIngestState from '#models/kb_ingest_state'
 import { decideScanAction, type IngestPolicy } from '../utils/kb_ingest_decision.js'
 import { decideOrphans } from '../utils/kb_orphan_decision.js'
+import { decideNomadDocsDiscovery } from '../utils/nomad_docs_discovery.js'
 import { decideContentReindex, type ReindexOutcome } from '../utils/content_reindex_decision.js'
 import KbRatioRegistry from '#models/kb_ratio_registry'
 import { decideWarnings } from '../utils/kb_warning_decision.js'
@@ -2129,11 +2130,26 @@ export class RagService {
       const { readmePath: README_PATH, docsDir: DOCS_DIR } = this._nomadDocsRoots()
 
       const alreadyEmbeddedRaw = await KVStore.getValue('rag.docsEmbedded')
-      if (alreadyEmbeddedRaw && !force) {
+      const action = decideNomadDocsDiscovery({
+        alreadyQueued: !!alreadyEmbeddedRaw,
+        force: !!force,
+        qdrantInstalled: !!(await this.dockerService.getServiceURL(SERVICE_NAMES.QDRANT)),
+      })
+      if (action === 'skip_already_queued') {
         logger.info('[RAG] Nomad docs have already been discovered and queued. Skipping.')
         return {
           success: true,
           message: 'Nomad docs have already been discovered and queued. Skipping.',
+        }
+      }
+      if (action === 'defer_until_qdrant') {
+        // An EmbedFileJob without Qdrant fails with an UnrecoverableError and is never
+        // retried. Leave rag.docsEmbedded unset: DockerService runs this again when the
+        // Qdrant install completes.
+        logger.info('[RAG] Qdrant is not installed yet. Deferring Nomad docs discovery.')
+        return {
+          success: true,
+          message: 'Qdrant is not installed yet. Nomad docs will be queued once it is.',
         }
       }
 
