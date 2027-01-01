@@ -59,8 +59,14 @@ export default class KbIngestState extends BaseModel {
     await row.save()
   }
 
-  static async markFailed(filePath: string, errorMessage: string): Promise<void> {
-    const row = await this.getOrCreate(filePath)
+  static async markFailed(
+    filePath: string,
+    errorMessage: string,
+    collection?: string
+  ): Promise<void> {
+    // `collection` only seeds a row that does not exist yet, so a document that
+    // fails on its first attempt keeps the collection it was uploaded into.
+    const row = await this.getOrCreate(filePath, collection)
     row.state = 'failed'
     row.last_error = errorMessage.slice(0, LAST_ERROR_MAX_LEN)
     await row.save()
@@ -72,10 +78,43 @@ export default class KbIngestState extends BaseModel {
     await row.save()
   }
 
-  static async markStalled(filePath: string): Promise<void> {
-    const row = await this.getOrCreate(filePath)
+  static async markStalled(filePath: string, collection?: string): Promise<void> {
+    const row = await this.getOrCreate(filePath, collection)
     row.state = 'stalled'
     await row.save()
+  }
+
+  /**
+   * Give a document a row only if it has none. An existing row is returned
+   * untouched, so its state, chunk count, collection and active flag survive.
+   *
+   * Used when a job is thrown away (failed-job cleanup, cancel) and the document
+   * it pointed at stays on disk: the row is what keeps that document visible in
+   * Stored Files. Whatever a newer job has already recorded wins.
+   */
+  static async createIfMissing(
+    filePath: string,
+    attrs: { state: KbIngestStateValue; collection?: string | null; lastError?: string | null }
+  ): Promise<{ row: KbIngestState; created: boolean }> {
+    const existing = await this.findBy('file_path', filePath)
+    if (existing) return { row: existing, created: false }
+    try {
+      const row = await this.create({
+        file_path: filePath,
+        state: attrs.state,
+        chunks_embedded: 0,
+        collection: attrs.collection ?? null,
+        active: true,
+        last_error: attrs.lastError ? attrs.lastError.slice(0, LAST_ERROR_MAX_LEN) : null,
+      })
+      return { row, created: true }
+    } catch (error) {
+      // file_path is unique. Losing that race means a worker recorded the
+      // document between the lookup and the insert, which is the outcome wanted.
+      const raced = await this.findBy('file_path', filePath)
+      if (raced) return { row: raced, created: false }
+      throw error
+    }
   }
 
   static async remove(filePath: string): Promise<void> {

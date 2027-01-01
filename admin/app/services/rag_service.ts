@@ -613,7 +613,6 @@ export class RagService {
    */
   private async processZIMFile(
     filepath: string,
-    deleteAfterEmbedding: boolean,
     batchOffset?: number,
     onProgress?: (percent: number) => Promise<void>,
     collection?: string,
@@ -737,17 +736,7 @@ export class RagService {
       `[RAG] Successfully embedded ${totalChunks} total chunks from ${articlesWithContent}/${articlesProcessed} articles (hasMore: ${hasMoreBatches})`
     )
 
-    // Only delete the file when:
-    // 1. deleteAfterEmbedding is true (caller wants deletion)
-    // 2. No more batches remain (this is the final batch)
-    // This prevents race conditions where early batches complete after later ones
-    const shouldDelete = deleteAfterEmbedding && !hasMoreBatches
-    if (shouldDelete) {
-      logger.info(`[RAG] Final batch complete, deleting ZIM file: ${filepath}`)
-      await deleteFileIfExists(filepath)
-    } else if (!hasMoreBatches) {
-      logger.info(`[RAG] Final batch complete, but file deletion was not requested`)
-    }
+    // The ZIM stays on disk. Embedding reads a document and never removes it.
 
     return {
       success: true,
@@ -860,10 +849,9 @@ export class RagService {
     return fullText
   }
 
-  private async embedTextAndCleanup(
+  private async embedExtractedText(
     extractedText: string,
     filepath: string,
-    deleteAfterEmbedding: boolean = false,
     onProgress?: (percent: number) => Promise<void>,
     collection?: string
   ): Promise<{ success: boolean; message: string; chunks?: number }> {
@@ -887,11 +875,6 @@ export class RagService {
       return { success: false, message: 'Failed to embed and store the extracted text.' }
     }
 
-    if (deleteAfterEmbedding) {
-      logger.info(`[RAG] Embedding complete, deleting uploaded file: ${filepath}`)
-      await deleteFileIfExists(filepath)
-    }
-
     return {
       success: true,
       message: 'File processed and embedded successfully.',
@@ -905,10 +888,12 @@ export class RagService {
    *
    * Orchestrates file type detection and delegates to specialized processors.
    * For ZIM files, supports batch processing via batchOffset parameter.
+   *
+   * The file is only read. It is never removed here, whatever the outcome: the
+   * one place a document is deleted is deleteFileBySource(), on the user's request.
    */
   public async processAndEmbedFile(
     filepath: string,
-    deleteAfterEmbedding: boolean = false,
     batchOffset?: number,
     onProgress?: (percent: number) => Promise<void>,
     collection?: string,
@@ -933,7 +918,6 @@ export class RagService {
       if (fileType === 'zim') {
         return await this.processZIMFile(
           filepath,
-          deleteAfterEmbedding,
           batchOffset,
           onProgress,
           collection,
@@ -968,14 +952,8 @@ export class RagService {
       if (onProgress) await onProgress(15)
       const scaledProgress = onProgress ? (p: number) => onProgress(15 + p * 0.85) : undefined
 
-      // Embed extracted text and cleanup
-      return await this.embedTextAndCleanup(
-        extractedText,
-        filepath,
-        deleteAfterEmbedding,
-        scaledProgress,
-        collection
-      )
+      // Embed extracted text
+      return await this.embedExtractedText(extractedText, filepath, scaledProgress, collection)
     } catch (error) {
       logger.error({ err: error }, '[RAG] Error processing and embedding file')
       // Let the job see it so BullMQ skips the 30 retries that cannot succeed.

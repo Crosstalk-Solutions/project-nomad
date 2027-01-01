@@ -374,6 +374,9 @@ export default function KnowledgeBaseModal({
     onSuccess: (data) => {
       addNotification({ type: 'success', message: data?.message || 'Failed jobs cleaned up.' })
       queryClient.invalidateQueries({ queryKey: ['failedEmbedJobs'] })
+      // The files behind those jobs are kept, so they now show under Stored Files.
+      queryClient.invalidateQueries({ queryKey: ['storedFiles'] })
+      queryClient.invalidateQueries({ queryKey: ['kbFileWarnings'] })
     },
     onError: (error: any) => {
       addNotification({ type: 'error', message: error?.message || 'Failed to clean up jobs.' })
@@ -522,10 +525,12 @@ export default function KnowledgeBaseModal({
         confirmVariant="danger"
       >
         <p className="text-text-primary">
-          This stops <strong>every</strong> embedding job — including ones still in progress or
-          stuck — and clears the processing queue. The uploaded source files for those jobs are
-          deleted, so you'll need to re-upload anything you still want indexed. Stored files that
-          already finished embedding are not affected. Are you sure you want to proceed?
+          This removes <strong>every</strong> embedding job that is waiting, retrying or failed.
+          A file that is being embedded right now is left to finish (a large ZIM stops after its
+          current batch). No files are deleted. Your
+          documents stay under Stored Files, where you can index them again or delete them.
+          Files that already finished embedding are not affected. Are you sure you want to
+          proceed?
         </p>
       </StyledModal>,
       'confirm-cancel-all-modal'
@@ -739,7 +744,7 @@ export default function KnowledgeBaseModal({
                   onClick={handleConfirmCancelAll}
                   loading={cancelAllMutation.isPending}
                   disabled={cancelAllMutation.isPending}
-                  title="Stop and clear every embedding job regardless of state, including stuck or in-progress ones. Deletes the uploaded source files for those jobs."
+                  title="Remove every waiting, retrying or failed embedding job. A file being embedded right now finishes first. No files are deleted."
                 >
                   Cancel All Jobs
                 </StyledButton>

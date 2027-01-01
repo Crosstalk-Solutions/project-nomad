@@ -11,6 +11,8 @@
     "dev": "node ace serve --hmr",
     "test": "node ace test",
     "test:unit": "node --import ts-node-maintained/register/esm --test \"tests/unit/**/*.spec.ts\"",
+    "test:kb-sources": "node --experimental-test-module-mocks --import ts-node-maintained/register/esm --test tests/integration/kb_sources/embed_file_job_sources.spec.ts tests/integration/kb_sources/rag_service_keeps_source.spec.ts",
+    "test:kb-sources:redis": "node --experimental-test-module-mocks --import ts-node-maintained/register/esm --test tests/integration/kb_sources/embed_file_job_redis.spec.ts",
     "test:eval": "node --import ts-node-maintained/register/esm --test \"tests/unit/eval_*.spec.ts\" \"tests/unit/rag_pipeline_*.spec.ts\"",
     "lint": "eslint .",
     "format": "prettier --write .",

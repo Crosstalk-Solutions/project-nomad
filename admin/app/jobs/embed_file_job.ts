@@ -7,8 +7,14 @@ import { OllamaService } from '#services/ollama_service'
 import KbIngestState from '#models/kb_ingest_state'
 import { createHash } from 'crypto'
 import logger from '@adonisjs/core/services/logger'
-import fs from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import { ZIM_BATCH_SIZE } from '../../constants/zim_extraction.js'
+import {
+  EMBED_CANCEL_REQUESTED_KEY,
+  attemptWasCancelled,
+  parseCancelRequestedAt,
+} from '../utils/kb_job_outcome.js'
+import type { KbIngestStateValue } from '../../types/kb_ingest_state.js'
 
 export interface EmbedFileJobParams {
   filePath: string
@@ -17,7 +23,10 @@ export interface EmbedFileJobParams {
   // Batch processing for large ZIM files
   batchOffset?: number  // Current batch offset (for ZIM files)
   totalArticles?: number // Total articles in ZIM (for progress tracking)
-  isFinalBatch?: boolean // Whether this is the last batch (prevents premature deletion)
+  // Legacy and ignored. It used to ask for the file to be deleted once embedding
+  // finished. Jobs queued by an older version may still carry it; nothing reads it
+  // and nothing new sets it. An embedding job never removes the document it reads.
+  isFinalBatch?: boolean
   // Running total of chunks embedded across prior batches in this dispatch chain.
   // Carried forward so the final batch can persist an accurate `chunks_embedded`
   // count via KbIngestState.markIndexed (see #933 -- without this, only the last
@@ -59,7 +68,44 @@ export class EmbedFileJob {
     }
   }
 
+  /** Same tolerance for job.updateData. Without it a job whose queue entry was
+   *  removed mid-run threw here, after its vectors were written and before its
+   *  state was recorded, leaving a document that looked unindexed but was not. */
+  private async safeUpdateData(job: Job, data: Record<string, unknown>): Promise<void> {
+    try {
+      await job.updateData(data)
+    } catch (err: any) {
+      if (err?.code !== -1) throw err
+    }
+  }
+
+  /** Record that every job running right now has been cancelled. */
+  private static async requestCancel(): Promise<void> {
+    const queue = QueueService.getInstance().getQueue(EmbedFileJob.queue)
+    const client = await queue.client
+    await client.set(EMBED_CANCEL_REQUESTED_KEY, String(Date.now()))
+  }
+
+  /** Did the user press Cancel All while this attempt was running? A marker that
+   *  cannot be read is treated as "no", which is what a job did before it existed. */
+  private static async cancelledSince(attemptStartedAt: number): Promise<boolean> {
+    try {
+      const queue = QueueService.getInstance().getQueue(EmbedFileJob.queue)
+      const client = await queue.client
+      const raw = await client.get(EMBED_CANCEL_REQUESTED_KEY)
+      return attemptWasCancelled(parseCancelRequestedAt(raw), attemptStartedAt)
+    } catch (err) {
+      logger.warn(
+        '[EmbedFileJob] Could not read the cancel marker: %s',
+        err instanceof Error ? err.message : String(err)
+      )
+      return false
+    }
+  }
+
   async handle(job: Job) {
+    // BullMQ stamps processedOn when it hands this attempt to the worker.
+    const attemptStartedAt = job.processedOn ?? Date.now()
     const { filePath, fileName, batchOffset, totalArticles, collection, resumeAtDirent } =
       job.data as EmbedFileJobParams
 
@@ -114,7 +160,7 @@ export class EmbedFileJob {
           ? Math.min(99, Math.round(((batchOffset || 0) / totalArticles) * 100))
           : 5
       await this.safeUpdateProgress(job, initialPercent)
-      await job.updateData({
+      await this.safeUpdateData(job, {
         ...job.data,
         status: 'processing',
         startedAt: job.data.startedAt || Date.now(),
@@ -143,12 +189,9 @@ export class EmbedFileJob {
         }
       }
 
-      // Process and embed the file
-      // Only allow deletion if explicitly marked as final batch
-      const allowDeletion = job.data.isFinalBatch === true
+      // Process and embed the file. It is read, never removed.
       const result = await ragService.processAndEmbedFile(
         filePath,
-        allowDeletion,
         batchOffset,
         onProgress,
         effectiveCollection,
@@ -181,17 +224,40 @@ export class EmbedFileJob {
         }
 
         // Bail before re-populating the queue if this job was cancelled mid-batch.
-        // cancelAllJobs() obliterates the queue (including this active job), but a
-        // worker already inside handle() would otherwise dispatch its continuation
-        // afterwards and silently revive a cancelled ZIM ingestion. If our own job
-        // key is gone, the cancel happened — skip the dispatch. Mirrors the
-        // "tolerate external removal" handling in safeUpdateProgress above.
-        const stillQueued = await QueueService.getInstance()
+        // Cancel All leaves a running batch to finish (a worker cannot be stopped
+        // half way through a write) and records when it was pressed. A batch that
+        // was running at that moment must not queue the next one, or it would
+        // silently revive the cancelled ingestion.
+        //
+        // The file now holds some of its vectors and not the rest, which is what
+        // `stalled` means: Stored Files offers Retry, which clears the partial
+        // vectors before starting again, and a sync leaves the file alone.
+        if (await EmbedFileJob.cancelledSince(attemptStartedAt)) {
+          logger.info(
+            `[EmbedFileJob] ${fileName} was cancelled while a batch was running; not queueing the next batch`
+          )
+          try {
+            await KbIngestState.markStalled(filePath, effectiveCollection)
+          } catch (stateErr) {
+            logger.warn(
+              `[EmbedFileJob] Failed to persist stalled state for ${fileName}: %s`,
+              stateErr instanceof Error ? stateErr.message : String(stateErr)
+            )
+          }
+          return { success: false, cancelled: true, fileName, filePath }
+        }
+
+        // Second guard, for a queue entry that was removed from outside (an older
+        // version's cancel, or a manual Redis cleanup). The entry must still be
+        // this job: the per-file job id is reused, so a file queued again straight
+        // away has an entry with the same id and a newer creation time, and that
+        // newer job owns the ingestion now.
+        const queueEntry = await QueueService.getInstance()
           .getQueue(EmbedFileJob.queue)
           .getJob(job.id!)
-        if (!stillQueued) {
+        if (!queueEntry || queueEntry.timestamp !== job.timestamp) {
           logger.info(
-            `[EmbedFileJob] Job ${fileName} was cancelled; skipping continuation dispatch`
+            `[EmbedFileJob] Job ${fileName} is no longer in the queue; skipping continuation dispatch`
           )
           return { success: false, cancelled: true, fileName, filePath }
         }
@@ -204,7 +270,6 @@ export class EmbedFileJob {
           fileName,
           batchOffset: nextOffset,
           totalArticles: totalArticles || result.totalArticles,
-          isFinalBatch: false, // Explicitly not final
           chunksSoFar: chunksSoFarNext,
           // Carry the collection across batches, otherwise only batch 1 of a ZIM
           // would be tagged and the rest would land uncategorized.
@@ -227,7 +292,7 @@ export class EmbedFileJob {
           : 50
 
         await this.safeUpdateProgress(job, progress)
-        await job.updateData({
+        await this.safeUpdateData(job, {
           ...job.data,
           status: 'batch_completed',
           lastBatchAt: Date.now(),
@@ -251,7 +316,7 @@ export class EmbedFileJob {
       // non-batched file it is undefined and we just count this single result.
       const totalChunks = (job.data.chunksSoFar || 0) + (result.chunks || 0)
       await this.safeUpdateProgress(job, 100)
-      await job.updateData({
+      await this.safeUpdateData(job, {
         ...job.data,
         status: 'completed',
         completedAt: Date.now(),
@@ -298,9 +363,24 @@ export class EmbedFileJob {
         )
       }
 
+      // A job that was running when the user cancelled must not come back as a
+      // retry a minute later. Fail it once; the existing unrecoverable handling
+      // below records `failed`, which Stored Files shows with Retry.
+      if (
+        !(normalizedError instanceof UnrecoverableError) &&
+        (await EmbedFileJob.cancelledSince(attemptStartedAt))
+      ) {
+        logger.info(`[EmbedFileJob] ${fileName} failed after being cancelled; not retrying.`)
+        normalizedError = new UnrecoverableError(
+          `Cancelled while running, and the attempt then failed: ${
+            error instanceof Error ? error.message : 'Unknown error'
+          }`
+        )
+      }
+
       logger.error(`[EmbedFileJob] Error embedding file ${fileName}:`, normalizedError)
 
-      await job.updateData({
+      await this.safeUpdateData(job, {
         ...job.data,
         status: 'failed',
         failedAt: Date.now(),
@@ -314,7 +394,8 @@ export class EmbedFileJob {
         try {
           await KbIngestState.markFailed(
             filePath,
-            normalizedError instanceof Error ? normalizedError.message : 'Unknown error'
+            normalizedError instanceof Error ? normalizedError.message : 'Unknown error',
+            effectiveCollection
           )
         } catch (stateErr) {
           logger.warn(
@@ -479,71 +560,233 @@ export class EmbedFileJob {
       }))
   }
 
-  static async cleanupFailedJobs(): Promise<{ cleaned: number; filesDeleted: number }> {
+  /** Remove queued jobs one at a time. A job that a worker is running is locked
+   *  and cannot be removed this way; it is skipped, never forced.
+   *
+   *  The list was read a moment ago, so each job's state is read again first. A
+   *  job that has finished since then, or that another request already removed,
+   *  was not cancelled, but BullMQ would "remove" it without complaint. Counting
+   *  it would report work as cancelled that was not, and would mark a ZIM whose
+   *  last batch had just finished as half embedded. */
+  private static async removeQueued(jobs: Job[]): Promise<Job[]> {
+    const removed: Job[] = []
+    for (const job of jobs) {
+      try {
+        const state = await job.getState()
+        if (state === 'completed' || state === 'unknown') continue
+        await job.remove()
+        removed.push(job)
+      } catch (err) {
+        logger.info(
+          `[EmbedFileJob] Left job ${job.id} in place (a worker has it): %s`,
+          err instanceof Error ? err.message : String(err)
+        )
+      }
+    }
+    return removed
+  }
+
+  private static async isOnDisk(filePath: string): Promise<boolean> {
+    try {
+      await stat(filePath)
+      return true
+    } catch (err: any) {
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return false
+      throw err
+    }
+  }
+
+  /**
+   * After jobs have been thrown away, make sure the documents they pointed at
+   * can still be found in Stored Files, and report only what was established.
+   *
+   * The rules, in order:
+   *   - A document another job is still queued or running for is left to that job.
+   *   - A document that is no longer on disk was deleted by the user. It gets no
+   *     row, so cleanup and cancel never bring a deleted document back. A row it
+   *     already has is left for the scanner's own orphan handling.
+   *   - A document with a row keeps it exactly as it is: state, chunk count,
+   *     collection and active flag. A stale failed job therefore cannot overwrite
+   *     what a newer successful run recorded.
+   *   - A document with no row gets one, carrying the collection the job was
+   *     queued with: `failed` if the job had failed, otherwise `pending_decision`.
+   *
+   * One exception, for cancel only (`stallPartial`): a removed job that was a
+   * later batch of a multi-batch file leaves that file half embedded, so the file
+   * is marked `stalled`, the same state a batch cancelled mid-run records.
+   */
+  private static async recordKeptDocuments(
+    removed: Job[],
+    stillQueued: Job[],
+    stallPartial: boolean
+  ): Promise<{ filesKept: number; filesUnlisted: number }> {
+    const live = new Set(stillQueued.map((job) => (job.data as EmbedFileJobParams)?.filePath))
+    const documents = new Map<
+      string,
+      { state: KbIngestStateValue; collection?: string; lastError?: string; partial: boolean }
+    >()
+    for (const job of removed) {
+      const data = job.data as EmbedFileJobParams & { status?: string; error?: string }
+      if (!data?.filePath || live.has(data.filePath)) continue
+      const failed = data.status === 'failed'
+      const entry = documents.get(data.filePath) ?? {
+        state: 'pending_decision' as KbIngestStateValue,
+        partial: false,
+      }
+      if (failed) {
+        entry.state = 'failed'
+        entry.lastError = data.error || job.failedReason || 'Embedding failed'
+      } else if ((data.batchOffset ?? 0) > 0) {
+        entry.partial = true
+      }
+      entry.collection = entry.collection ?? data.collection
+      documents.set(data.filePath, entry)
+    }
+
+    let filesKept = 0
+    let filesUnlisted = 0
+    for (const [path, doc] of documents) {
+      try {
+        if (!(await EmbedFileJob.isOnDisk(path))) continue
+        if (stallPartial && doc.partial) {
+          await KbIngestState.markStalled(path, doc.collection)
+        } else {
+          const { created } = await KbIngestState.createIfMissing(path, {
+            state: doc.state,
+            collection: doc.collection,
+            lastError: doc.lastError,
+          })
+          // The user may have deleted the document while the row was being
+          // written. Only a row created just now is taken back; a row that was
+          // already there is never removed from here.
+          if (created && !(await EmbedFileJob.isOnDisk(path))) {
+            await KbIngestState.remove(path)
+            continue
+          }
+        }
+        filesKept++
+      } catch (stateErr) {
+        filesUnlisted++
+        logger.warn(
+          `[EmbedFileJob] Kept ${path} but could not record it for Stored Files: %s`,
+          stateErr instanceof Error ? stateErr.message : String(stateErr)
+        )
+      }
+    }
+    return { filesKept, filesUnlisted }
+  }
+
+  /** Remove failed jobs from the queue. The documents they pointed at are kept.
+   *
+   *  A failed embed says the job could not finish, not that the user wants the
+   *  document gone. "Failed" here also covers jobs that are only waiting for
+   *  their next automatic retry (for example while Ollama is still starting), so
+   *  removing the file used to destroy uploads that were about to succeed.
+   *
+   *  No file is touched. `filesDeleted` is always 0 and is kept only so existing
+   *  API clients keep working. See recordKeptDocuments for what is recorded. */
+  static async cleanupFailedJobs(): Promise<{
+    cleaned: number
+    filesDeleted: number
+    filesKept: number
+    filesUnlisted: number
+  }> {
     const queueService = QueueService.getInstance()
     const queue = queueService.getQueue(this.queue)
     const allJobs = await queue.getJobs(['waiting', 'delayed', 'failed'])
     const failedJobs = allJobs.filter((job) => (job.data as any).status === 'failed')
 
-    let cleaned = 0
-    let filesDeleted = 0
+    const removed = await EmbedFileJob.removeQueued(failedJobs)
+    const stillQueued = await queue.getJobs([
+      'waiting',
+      'active',
+      'delayed',
+      'paused',
+      'prioritized',
+    ])
+    const { filesKept, filesUnlisted } = await EmbedFileJob.recordKeptDocuments(
+      removed,
+      stillQueued,
+      false
+    )
 
-    for (const job of failedJobs) {
-      const filePath = (job.data as EmbedFileJobParams).filePath
-      if (filePath && filePath.includes(RagService.UPLOADS_STORAGE_PATH)) {
-        try {
-          await fs.unlink(filePath)
-          filesDeleted++
-        } catch {
-          // File may already be deleted — that's fine
-        }
-      }
-      await job.remove()
-      cleaned++
-    }
-
-    logger.info(`[EmbedFileJob] Cleaned up ${cleaned} failed jobs, deleted ${filesDeleted} files`)
-    return { cleaned, filesDeleted }
+    logger.info(
+      `[EmbedFileJob] Cleaned up ${removed.length} failed jobs; ${filesKept} documents listed, ${filesUnlisted} not recorded, no files deleted`
+    )
+    return { cleaned: removed.length, filesDeleted: 0, filesKept, filesUnlisted }
   }
 
-  /** Unconditionally clear every embedding job regardless of state.
+  /** Cancel embedding work. No document is deleted.
    *
-   *  cleanupFailedJobs only removes jobs explicitly tagged status === 'failed',
-   *  which leaves stuck jobs (waiting / active / delayed / paused that never
-   *  reached 'failed') unreachable from the UI — the operator's only recourse was
-   *  flushing Redis by hand. This wipes the whole queue, including a locked active
-   *  job, via obliterate({ force: true }) (plain obliterate/job.remove throw on a
-   *  locked job). It touches only Redis, so it is safe while Qdrant/Ollama are
-   *  offline — which is exactly when jobs pile up and wedge. */
-  static async cancelAllJobs(): Promise<{ cancelled: number; filesDeleted: number }> {
+   *  Every job that is not running (waiting, delayed, paused, failed) is removed
+   *  from the queue, one at a time. This touches only Redis, so it is safe while
+   *  Qdrant/Ollama are offline, which is exactly when jobs pile up and wedge.
+   *
+   *  A job a worker is running is not removed. This used to wipe the whole queue
+   *  with obliterate({ force: true }), which pulled the entry out from under a
+   *  live worker (it then failed to record what it had embedded) and also
+   *  discarded any upload that arrived while the wipe was in progress. Instead
+   *  the cancel time is recorded and the running job reads it: it finishes the
+   *  file or batch in hand, records the result, queues no further batch and does
+   *  not retry. `stillRunning` reports how many jobs that applies to.
+   *
+   *  A job whose worker died (the server restarted mid-embed) also counts as
+   *  running, because it still holds its lock. Nothing forces it out. The lock
+   *  lasts up to 30 minutes (see queue_stall_options.ts); once it runs out the
+   *  worker's stalled check fails the job, and Cancel All or Clean Up Failed then
+   *  removes it like any other. A worker that is alive but stuck keeps its lock,
+   *  so that case needs a restart first, then the same wait.
+   *
+   *  A job added while this runs is either removed with the rest or left in the
+   *  queue. It cannot lose both its job and its place in Stored Files. Two narrow
+   *  timing cases are accepted: a job that starts during the sweep is treated as
+   *  cancelled (a ZIM stops after its first batch and shows Stalled), and a batch
+   *  that queues its successor at the same instant as the sweep can carry on,
+   *  still visible, until Cancel All is pressed again.
+   *
+   *  `filesDeleted` is always 0 and is kept only so existing API clients keep
+   *  working. See recordKeptDocuments for what is recorded. */
+  static async cancelAllJobs(): Promise<{
+    cancelled: number
+    stillRunning: number
+    filesDeleted: number
+    filesKept: number
+    filesUnlisted: number
+  }> {
     const queueService = QueueService.getInstance()
     const queue = queueService.getQueue(this.queue)
-    const jobs = await queue.getJobs(['waiting', 'active', 'delayed', 'paused', 'failed'])
 
-    let filesDeleted = 0
-    for (const job of jobs) {
-      const filePath = (job.data as EmbedFileJobParams).filePath
-      // Same guard as cleanupFailedJobs: only delete user uploads, never ZIM
-      // library files or Nomad docs that live outside the uploads path.
-      if (filePath && filePath.includes(RagService.UPLOADS_STORAGE_PATH)) {
-        try {
-          await fs.unlink(filePath)
-          filesDeleted++
-        } catch {
-          // File may already be deleted — that's fine
-        }
-      }
+    // Marked before the sweep so a batch that finishes during it queues nothing,
+    // and again after it so a job that started during the sweep is covered too.
+    await EmbedFileJob.requestCancel()
+    const queued = await queue.getJobs(['waiting', 'delayed', 'paused', 'prioritized', 'failed'])
+    const removed = await EmbedFileJob.removeQueued(queued)
+    await EmbedFileJob.requestCancel()
+
+    const running = await queue.getJobs(['active'])
+    const stillQueued = await queue.getJobs([
+      'waiting',
+      'active',
+      'delayed',
+      'paused',
+      'prioritized',
+    ])
+    const { filesKept, filesUnlisted } = await EmbedFileJob.recordKeptDocuments(
+      removed,
+      stillQueued,
+      true
+    )
+
+    logger.info(
+      `[EmbedFileJob] Cancelled ${removed.length} jobs, ${running.length} still running; ${filesKept} documents listed, ${filesUnlisted} not recorded, no files deleted`
+    )
+    return {
+      cancelled: removed.length,
+      stillRunning: running.length,
+      filesDeleted: 0,
+      filesKept,
+      filesUnlisted,
     }
-
-    const cancelled = jobs.length
-
-    // force: true removes the locked/active job too. An in-flight worker may keep
-    // running its current batch in memory; the self-exists guard in handle()
-    // prevents it from dispatching a continuation back into the cleared queue.
-    await queue.obliterate({ force: true })
-
-    logger.info(`[EmbedFileJob] Cancelled ${cancelled} jobs, deleted ${filesDeleted} files`)
-    return { cancelled, filesDeleted }
   }
 
   static async getStatus(filePath: string): Promise<{
