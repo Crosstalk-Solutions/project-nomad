@@ -1038,6 +1038,23 @@ export class DockerService {
         })
       }
 
+      // Discovery defers while Qdrant is missing, which is the case when a remote AI
+      // server is configured: that starts this install in the background and runs
+      // discovery without waiting for it. Run it again now that the docs can be stored.
+      // It is a no-op when the docs were already queued. Without an AI backend there is
+      // nothing to embed with yet: the Ollama install above queues the docs when it lands.
+      if (
+        service.service_name === SERVICE_NAMES.QDRANT &&
+        (await this.getServiceURL(SERVICE_NAMES.OLLAMA))
+      ) {
+        const ollamaService = new (await import('./ollama_service.js')).OllamaService()
+        const ragService = new (await import('./rag_service.js')).RagService(this, ollamaService)
+
+        ragService.discoverNomadDocs().catch((error) => {
+          logger.error({ err: error }, '[DockerService] Failed to discover Nomad docs after Qdrant install')
+        })
+      }
+
       this._broadcast(
         service.service_name,
         'completed',
