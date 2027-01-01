@@ -43,6 +43,17 @@ test('model download: a retrying job with a failedReason reports delayed, not fa
   assert.equal(download.status, 'delayed')
   // The reason is still passed through for display
   assert.equal(download.failedReason, 'Ollama service not ready yet')
+  assert.equal(
+    download.statusMessage,
+    'NOMAD will keep retrying automatically. Last error: Ollama service not ready yet'
+  )
+})
+
+test('model download: a delayed job without a failedReason keeps the plain waiting label', async () => {
+  const service = new DownloadService(fakeQueueService({ delayed: [job('2')] }))
+  const [download] = await service.listDownloadJobs('model')
+  assert.equal(download.status, 'delayed')
+  assert.equal(download.statusMessage, undefined)
 })
 
 test('model download: each queue state is reported as itself', async () => {
