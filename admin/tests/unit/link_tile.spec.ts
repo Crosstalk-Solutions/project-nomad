@@ -12,7 +12,12 @@
 import * as assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { normalizeCustomUrl } from '../../app/validators/system.js'
+import {
+  createLinkTileValidator,
+  normalizeCustomUrl,
+  updateLinkTileValidator,
+} from '../../app/validators/system.js'
+import { dashboardCategory } from '../../constants/dashboard_categories.js'
 import {
   DEFAULT_LINK_TILE_ICON,
   LINK_TILE_ICONS,
@@ -24,6 +29,28 @@ import {
   LINK_TILE_COLOR_IDS,
   linkTileColor,
 } from '../../constants/link_tile_colors.js'
+
+test('Library follows the catalog and legacy links default to Tools', () => {
+  for (const category of ['education', 'media', 'library']) {
+    assert.equal(dashboardCategory(category), 'library')
+  }
+  for (const category of ['Links', null, undefined, 'tools', 'utility', 'ai', 'custom']) {
+    assert.equal(dashboardCategory(category), 'tools')
+  }
+})
+
+test('link creation and editing accept optional dashboard categories only', async () => {
+  const link = { service_name: 'nomad_link_books', friendly_name: 'Books', url: 'books.local' }
+  for (const validator of [createLinkTileValidator, updateLinkTileValidator]) {
+    const legacy = await validator.validate(link)
+    assert.equal(legacy.category, undefined)
+    for (const category of ['tools', 'library']) {
+      const validated = await validator.validate({ ...link, category })
+      assert.equal(validated.category, category)
+    }
+    await assert.rejects(validator.validate({ ...link, category: 'manage' }))
+  }
+})
 
 test('a bare host:port gains http, which is what most LAN devices need', () => {
   assert.equal(normalizeCustomUrl('192.168.1.50:8080'), 'http://192.168.1.50:8080/')

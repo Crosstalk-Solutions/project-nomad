@@ -57,6 +57,19 @@ export default function SettingsPage(props: {
               Refreshing data every 30 seconds
             </p>
           </div>
+          <section
+            id="timezone"
+            className="mb-8 scroll-mt-6 rounded-lg border border-border-default bg-surface-primary p-4"
+          >
+            <h2 className="mb-1 text-lg font-semibold text-desert-green-foreground">
+              Dashboard time zone
+            </h2>
+            <p className="text-sm text-text-secondary">
+              The dashboard clock follows this device. To change the time zone, open the date and
+              time settings on this device, choose a time zone, then refresh the dashboard.
+              This leaves the server&rsquo;s update schedule unchanged.
+            </p>
+          </section>
           {Number(memoryUsagePercent) > 90 && (
             <div className="mb-6">
               <Alert

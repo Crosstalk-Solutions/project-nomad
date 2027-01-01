@@ -6,6 +6,11 @@ import DynamicIcon, { DynamicIconName } from './DynamicIcon'
 import { normalizeCustomUrl } from '~/lib/navigation'
 import { DEFAULT_LINK_TILE_ICON } from '../../constants/link_tile_icons'
 import { DEFAULT_LINK_TILE_COLOR, LINK_TILE_COLORS } from '../../constants/link_tile_colors'
+import {
+  dashboardCategory,
+  LINK_TILE_CATEGORIES,
+  type DashboardCategory,
+} from '../../constants/dashboard_categories'
 import { ServiceSlim } from '../../types/services'
 import api from '~/lib/api'
 
@@ -37,6 +42,7 @@ export default function LinkTileModal({
   const [description, setDescription] = useState('')
   const [icon, setIcon] = useState<string>(DEFAULT_LINK_TILE_ICON)
   const [color, setColor] = useState<string>(DEFAULT_LINK_TILE_COLOR)
+  const [category, setCategory] = useState<DashboardCategory>('tools')
   const [submitting, setSubmitting] = useState(false)
 
   const isEdit = Boolean(tile)
@@ -48,6 +54,7 @@ export default function LinkTileModal({
     setDescription(tile?.description ?? '')
     setIcon(tile?.icon ?? DEFAULT_LINK_TILE_ICON)
     setColor(tile?.link_color ?? DEFAULT_LINK_TILE_COLOR)
+    setCategory(dashboardCategory(tile?.category))
   }, [open, tile])
 
   const trimmedName = name.trim()
@@ -66,6 +73,7 @@ export default function LinkTileModal({
       description: description.trim() ? description.trim() : null,
       icon,
       link_color: color,
+      category,
     }
 
     const result = isEdit
@@ -145,6 +153,28 @@ export default function LinkTileModal({
           onChange={(e) => setDescription(e.target.value)}
           maxLength={200}
         />
+
+        <fieldset>
+          <legend className="mb-1.5 font-medium text-text-primary">Dashboard category</legend>
+          <div className="flex gap-5">
+            {LINK_TILE_CATEGORIES.map((option) => (
+              <label
+                key={option}
+                className="flex cursor-pointer items-center gap-2 text-text-primary"
+              >
+                <input
+                  type="radio"
+                  name="linkCategory"
+                  value={option}
+                  checked={category === option}
+                  onChange={() => setCategory(option)}
+                  className="accent-desert-green"
+                />
+                {option === 'library' ? 'Library' : 'Tools'}
+              </label>
+            ))}
+          </div>
+        </fieldset>
 
         <div>
           <p className="mb-1.5 flex items-center gap-2 font-medium text-text-primary">

@@ -1,5 +1,6 @@
 import vine from '@vinejs/vine'
 import { LINK_TILE_COLOR_IDS } from '../../constants/link_tile_colors.js'
+import { LINK_TILE_CATEGORIES } from '../../constants/dashboard_categories.js'
 
 export const installServiceValidator = vine.compile(
   vine.object({
@@ -142,6 +143,7 @@ export const createLinkTileValidator = vine.compile(
     icon: vine.string().trim().maxLength(60).nullable().optional(),
     display_order: vine.number().min(0).max(999).optional(),
     link_color: vine.enum(LINK_TILE_COLOR_IDS).optional(),
+    category: vine.enum(LINK_TILE_CATEGORIES).optional(),
   })
 )
 
@@ -155,6 +157,7 @@ export const updateLinkTileValidator = vine.compile(
     icon: vine.string().trim().maxLength(60).nullable().optional(),
     display_order: vine.number().min(0).max(999).optional(),
     link_color: vine.enum(LINK_TILE_COLOR_IDS).optional(),
+    category: vine.enum(LINK_TILE_CATEGORIES).optional(),
   })
 )
 

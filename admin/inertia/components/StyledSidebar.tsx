@@ -90,7 +90,9 @@ const StyledSidebar: React.FC<StyledSidebarProps> = ({ title, items }) => {
           </ul>
         </nav>
         <div className="mb-4 flex flex-col items-center gap-1 text-sm text-text-secondary text-center">
-          <p>Project NOMAD&reg; Command Center v{appVersion}</p>
+          <p className="[overflow-wrap:anywhere]">
+            Project NOMAD&reg; Command Center v{appVersion}
+          </p>
           <button
             onClick={() => setDebugModalOpen(true)}
             className="text-gray-500 hover:text-desert-green inline-flex items-center gap-1 cursor-pointer"
@@ -109,6 +111,8 @@ const StyledSidebar: React.FC<StyledSidebarProps> = ({ title, items }) => {
     <>
       <button
         type="button"
+        aria-label="Open navigation"
+        aria-expanded={sidebarOpen}
         className="absolute left-4 top-4 z-50 xl:hidden"
         onClick={() => setSidebarOpen(true)}
       >

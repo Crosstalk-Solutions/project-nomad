@@ -1,6 +1,7 @@
 import { useRef, useState, useCallback } from 'react'
 import useDownloads, { useDownloadsProps } from '~/hooks/useDownloads'
 import { extractFileName, formatBytes } from '~/lib/util'
+import { downloadPercent } from '~/lib/download_progress'
 import { formatSpeed } from '../../app/utils/misc'
 import StyledSectionHeader from './StyledSectionHeader'
 import { IconAlertTriangle, IconX, IconLoader2, IconRefresh, IconExternalLink } from '@tabler/icons-react'
@@ -118,6 +119,8 @@ const ActiveDownloads = ({ filetype, withHeader = false }: ActiveDownloadProps) 
           downloads.map((download) => {
             const filename = extractFileName(download.filepath) || download.url
             const status = getDownloadStatus(download)
+            // Shared with the dashboard widget so both always show the same number.
+            const percent = downloadPercent(download)
             const speed = getSpeed(download.jobId, download.downloadedBytes)
             const isCancelling = cancellingJobs.has(download.jobId)
             const isConfirming = confirmingCancel === download.jobId
@@ -241,7 +244,7 @@ const ActiveDownloads = ({ filetype, withHeader = false }: ActiveDownloadProps) 
                       <span>
                         {download.downloadedBytes && download.totalBytes
                           ? `${formatBytes(download.downloadedBytes, 1)} / ${formatBytes(download.totalBytes, 1)}`
-                          : `${download.progress}% / 100%`}
+                          : `${percent}% / 100%`}
                       </span>
                     </div>
 
@@ -250,17 +253,17 @@ const ActiveDownloads = ({ filetype, withHeader = false }: ActiveDownloadProps) 
                       <div className="h-6 bg-desert-green-lighter bg-opacity-20 rounded-lg border border-default overflow-hidden">
                         <div
                           className="h-full rounded-lg transition-all duration-1000 ease-out bg-desert-green"
-                          style={{ width: `${download.progress}%` }}
+                          style={{ width: `${percent}%` }}
                         />
                       </div>
                       <div
                         className={`absolute top-1/2 -translate-y-1/2 font-bold text-xs ${
-                          download.progress > 15
+                          percent > 15
                             ? 'left-2 text-white drop-shadow-md'
                             : 'right-2 text-desert-green'
                         }`}
                       >
-                        {Math.round(download.progress)}%
+                        {percent}%
                       </div>
                     </div>
 

@@ -47,7 +47,21 @@
 
   /* Button interactive states (green hover/active swap conflicts with text color inversion) */
   --color-btn-green-hover: #353518;
+
+  /* GUI 2.0 dashboard: header bar, and the green used for text/meters on light
+     surfaces (same as desert-green in Day Ops, lighter in Night Ops). */
+  --color-header: #e8dcbc;
+  --color-header-line: #d2c39f;
+  --color-desert-green-foreground: #424420;
   --color-btn-green-active: #2a2a15;
+
+  /* Orange that stays readable as text on the page, card and header surfaces in both
+     themes, and a small accent badge with the text colour that goes on it. The plain
+     desert-orange shades swap between themes and fail 4.5:1 as text or under white
+     text in one theme or the other (tests/unit/dashboard_contrast.spec.ts). */
+  --color-desert-orange-foreground: #8a3d0f;
+  --color-badge-accent: #a84a12;
+  --color-badge-accent-text: #ffffff;
 }
 
 body {
@@ -116,7 +130,14 @@ body {
 
   /* Button interactive states: darker green for hover/active on dark bg */
   --color-btn-green-hover: #474a28;
+
+  --color-header: #2a2918;
+  --color-header-line: #424420;
   --color-btn-green-active: #3a3c24;
+
+  --color-desert-orange-foreground: #e69556;
+  --color-badge-accent: #e69556;
+  --color-badge-accent-text: #1c1b16;
 
   color-scheme: dark;
 }
