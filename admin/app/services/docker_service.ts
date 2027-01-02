@@ -30,6 +30,7 @@ import { KIWIX_LIBRARY_CMD } from '../../constants/kiwix.js'
 import { DEFAULT_OLLAMA_CONTEXT_LENGTH } from '../../constants/ollama.js'
 import { withLogRotation } from '../utils/log_rotation.js'
 import { withKiwixThemeEnv } from '../utils/kiwix_theme.js'
+import { withKiwixOpenFileLimit } from '../utils/kiwix_ulimits.js'
 import { resolveAiBackend } from './ai_backend_service.js'
 import { remoteHost } from '../utils/remote_models.js'
 
@@ -911,6 +912,9 @@ export class DockerService {
         `Creating Docker container for service ${service.service_name}...`
       )
       gpuHostConfig = await this._withLogRotation(gpuHostConfig)
+      if (service.service_name === SERVICE_NAMES.KIWIX) {
+        gpuHostConfig = withKiwixOpenFileLimit(gpuHostConfig)
+      }
 
       // Built once and reused, so the AMD fallback below cannot drift from the
       // real payload as this config grows.
@@ -1481,7 +1485,9 @@ export class DockerService {
       const newContainer = await this.docker.createContainer({
         Image: service.container_image,
         name: service.service_name,
-        HostConfig: await this._withLogRotation(containerConfig?.HostConfig ?? {}),
+        HostConfig: withKiwixOpenFileLimit(
+          await this._withLogRotation(containerConfig?.HostConfig ?? {})
+        ),
         ...(containerConfig?.ExposedPorts && { ExposedPorts: containerConfig.ExposedPorts }),
         Cmd: KIWIX_LIBRARY_CMD.split(' '),
         ...(process.env.NODE_ENV === 'production' && {
@@ -1999,6 +2005,14 @@ export class DockerService {
         }
       })
       newContainerConfig.HostConfig = await this._withLogRotation(newContainerConfig.HostConfig)
+      // The fixed field list above has no Ulimits. Kiwix needs its open-file limit, also when
+      // the old container was created without one.
+      if (serviceName === SERVICE_NAMES.KIWIX) {
+        newContainerConfig.HostConfig = withKiwixOpenFileLimit({
+          ...newContainerConfig.HostConfig,
+          Ulimits: hostConfig.Ulimits ?? [],
+        })
+      }
 
       let newContainer: any
       try {
@@ -2457,7 +2471,10 @@ export class DockerService {
           'io.project-nomad.managed': 'true',
         },
         ...(containerConfig?.User && { User: containerConfig.User }),
-        HostConfig: containerConfig?.HostConfig ?? {},
+        HostConfig:
+          serviceName === SERVICE_NAMES.KIWIX
+            ? withKiwixOpenFileLimit(containerConfig?.HostConfig ?? {})
+            : (containerConfig?.HostConfig ?? {}),
         ...(containerConfig?.ExposedPorts && { ExposedPorts: containerConfig.ExposedPorts }),
         ...(recreateEnv.length ? { Env: recreateEnv } : {}),
         ...(service.container_command ? { Cmd: service.container_command.split(' ') } : {}),

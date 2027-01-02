@@ -23,6 +23,13 @@
  *   of Kiwix (custom URL) commonly rejects request lines over 8 KB (nginx's default),
  *   so the URL is kept under `MAX_SEARCH_URL_LENGTH` by dropping the smallest books
  *   first, and the caller is told how many were left out.
+ * - The combined index numbers its entries with 32 bits. Once (entries in the largest
+ *   book) x (number of books) passes 2^32, many searches answer with an error page
+ *   (#1846), so the number of books is capped as well (`maxBooksPerSearch`).
+ *
+ * Kiwix publishes many titles in several versions (with pictures, without, shortened).
+ * Searching more than one lists the same article several times and uses up places, so
+ * only the fullest installed version of each title is searched.
  */
 
 /** One book from the Kiwix library XML, as the search box needs it. */
@@ -32,15 +39,23 @@ export interface SearchableBook {
   title: string
   /** Raw `language` attribute: ISO-639-3, comma-separated for multi-language ZIMs. */
   language?: string | null
-  /** Used to decide which books to keep when the URL would be too long. */
+  /** Used to decide which books to keep when not all of them can be searched at once. */
   articleCount?: number | null
+  /** The ZIM's own `Name`, e.g. `wikipedia_en_all`: the same for every version of a title. */
+  kiwixName?: string | null
+  /** The ZIM's `Flavour`, e.g. `maxi`. Often missing, sometimes written `_maxi`. */
+  flavour?: string | null
+  /** The ZIM's `Date`, e.g. `2026-12-11`. */
+  date?: string | null
 }
 
 export interface SearchLanguageGroup {
   /** ISO-639-3 code, e.g. `eng`. */
   language: string
-  /** Book names in this language, largest first, de-duplicated. */
+  /** Book names in this language, one per title, largest first, de-duplicated. */
   bookNames: string[]
+  /** Article count of the largest book, 0 when no book has one. */
+  largestArticleCount: number
 }
 
 /**
@@ -50,6 +65,21 @@ export interface SearchLanguageGroup {
  * including Wikipedia, at roughly 3 KB, so this only bites on very large libraries.
  */
 export const MAX_SEARCH_URL_LENGTH = 8000
+
+/**
+ * Budget for (articles in the largest book) x (number of books). The hard limit is 2^32:
+ * with a largest book of 30,594,570 articles, 140 books worked and 150 failed (#1846).
+ * 10% is kept free because a book's index can hold slightly more entries than its
+ * `articleCount` says.
+ */
+export const MAX_COMBINED_INDEX_SIZE = Math.floor(2 ** 32 * 0.9)
+
+/** How many books one search can hold when the largest has `largestArticleCount` articles. */
+export function maxBooksPerSearch(largestArticleCount: number | null | undefined): number {
+  // An unknown count says nothing about the limit, so only the URL length applies.
+  if (!largestArticleCount || !(largestArticleCount > 0)) return Infinity
+  return Math.max(1, Math.floor(MAX_COMBINED_INDEX_SIZE / largestArticleCount))
+}
 
 /**
  * kiwix-serve's URL name for a book, mirroring libkiwix `Book::getHumanReadableIdFromPath()`:
@@ -75,11 +105,58 @@ export function parseBookLanguages(language: string | null | undefined): string[
     .filter((l) => l.length > 0)
 }
 
+/** Fullest first. A book without a flavour is usually complete, but `full`/`maxi` say so. */
+const FLAVOUR_ORDER = ['full', 'maxi', '', 'nopic', 'mini']
+
+/** `<title>[_<flavour>][_<YYYY-MM>[letter]]`, e.g. `wikipedia_en_all_maxi_2026-12`. */
+const BOOK_NAME_PARTS = /^(.*?)(?:_(full|maxi|nopic|mini))?(?:_(\d{4}-\d{2})([a-z]?))?$/
+
+/** What decides which books are versions of one title, and which version is the fullest. */
+function describeVersion(book: SearchableBook) {
+  const [, stem, fileFlavour = '', month, letter] = BOOK_NAME_PARTS.exec(book.name) ?? []
+  const attribute = (book.flavour ?? '').trim().toLowerCase().replace(/^_+/, '')
+  const flavour = attribute || fileFlavour
+  const rank = FLAVOUR_ORDER.indexOf(flavour)
+  const date = book.date ?? ''
+  return {
+    // A flavour not listed above can't be ranked, so such a book counts as its own title.
+    title: JSON.stringify([
+      (book.kiwixName ?? '').trim().toLowerCase() || stem || book.name,
+      rank < 0 ? flavour : '',
+    ]),
+    rank,
+    // Sorts as text. The letter tells apart two editions made in the same month.
+    edition: `${month ?? (date.slice(0, 7) || '0000-00')}${letter || ' '}${date}`,
+  }
+}
+
+/**
+ * Keep one book per title: the fullest version, and the newest of that. Expects books in
+ * one language, since a title is a Kiwix name in a language.
+ */
+export function keepFullestVersions(books: readonly SearchableBook[]): SearchableBook[] {
+  const best = new Map<string, { book: SearchableBook; rank: number; edition: string }>()
+  for (const book of books) {
+    const { title, rank, edition } = describeVersion(book)
+    const kept = best.get(title)
+    if (
+      !kept ||
+      rank < kept.rank ||
+      (rank === kept.rank &&
+        (edition > kept.edition || (edition === kept.edition && book.name < kept.book.name)))
+    ) {
+      best.set(title, { book, rank, edition })
+    }
+  }
+  return [...best.values()].map((b) => b.book)
+}
+
 /**
  * Group books by their single language, leaving out multi-language and language-less
  * books (either makes kiwix-serve answer `confusion-of-tongues`). Groups are ordered by
  * book count, most first (ties by code), so the first group is the dominant language.
- * Within a group, books are ordered largest first so a URL-length cut drops small books.
+ * Within a group only the fullest version of each title is kept, and books are ordered
+ * largest first so that small books are the ones dropped when not all can be searched.
  */
 export function groupSearchableBooksByLanguage(
   books: readonly SearchableBook[]
@@ -97,16 +174,25 @@ export function groupSearchableBooksByLanguage(
 
   const groups: SearchLanguageGroup[] = []
   for (const [language, list] of byLanguage) {
-    const sorted = [...list].sort(
-      (a, b) => (b.articleCount ?? 0) - (a.articleCount ?? 0) || a.name.localeCompare(b.name)
+    const sorted = keepFullestVersions(list).sort(
+      (a, b) => articles(b) - articles(a) || a.name.localeCompare(b.name)
     )
-    groups.push({ language, bookNames: [...new Set(sorted.map((b) => b.name))] })
+    groups.push({
+      language,
+      bookNames: [...new Set(sorted.map((b) => b.name))],
+      largestArticleCount: articles(sorted[0]),
+    })
   }
 
   groups.sort(
     (a, b) => b.bookNames.length - a.bookNames.length || a.language.localeCompare(b.language)
   )
   return groups
+}
+
+/** A book's article count, 0 when it is missing or not a number. */
+function articles(book: SearchableBook): number {
+  return book.articleCount && book.articleCount > 0 ? book.articleCount : 0
 }
 
 /** Primary language subtag in canonical (2-letter where one exists) form: `eng` -> `en`. */
@@ -142,7 +228,7 @@ export interface KiwixSearchUrlResult {
   url: string
   /** Books named in the URL. */
   includedCount: number
-  /** Books left out to keep the URL under the length limit. */
+  /** Books left out to stay within the URL length and combined index limits. */
   omittedCount: number
 }
 
@@ -155,6 +241,8 @@ export function buildKiwixMultiBookSearchUrl(params: {
   baseUrl: string
   bookNames: readonly string[]
   pattern: string
+  /** Article count of the largest book in `bookNames`; caps the number of books. */
+  largestArticleCount?: number | null
   maxUrlLength?: number
 }): KiwixSearchUrlResult | null {
   const pattern = params.pattern.trim()
@@ -162,16 +250,17 @@ export function buildKiwixMultiBookSearchUrl(params: {
   if (!pattern || names.length === 0) return null
 
   const maxUrlLength = params.maxUrlLength ?? MAX_SEARCH_URL_LENGTH
+  const maxBooks = maxBooksPerSearch(params.largestArticleCount)
   // A Kiwix address copied from the browser carries kiwix-serve's `#lang=...` filter.
   const searchBase = `${params.baseUrl.replace(/[?#].*$/, '').replace(/\/+$/, '')}/search?`
   const patternParam = `pattern=${encodeURIComponent(pattern)}`
 
-  // Add books in the order given (largest first) until the next one would overflow.
+  // Add books in the order given (largest first) until the next one would break a limit.
   let length = searchBase.length + patternParam.length
   const included: string[] = []
   for (const name of names) {
     const param = `books.name=${encodeURIComponent(name)}&`
-    if (length + param.length > maxUrlLength) break
+    if (included.length >= maxBooks || length + param.length > maxUrlLength) break
     included.push(param)
     length += param.length
   }

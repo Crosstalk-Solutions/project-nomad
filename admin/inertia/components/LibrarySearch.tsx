@@ -55,12 +55,17 @@ export default function LibrarySearch({
   // Nothing kiwix-serve could search (no books yet, or only multi-language ones).
   if (!group) return null
 
-  const result = buildKiwixMultiBookSearchUrl({
-    baseUrl: kiwixBaseUrl,
-    bookNames: group.bookNames,
-    pattern,
-  })
-  const bookCount = group.bookNames.length
+  const buildSearch = (text: string) =>
+    buildKiwixMultiBookSearchUrl({
+      baseUrl: kiwixBaseUrl,
+      bookNames: group.bookNames,
+      largestArticleCount: group.largestArticleCount,
+      pattern: text,
+    })
+  const result = buildSearch(pattern)
+  // Before anything is typed, a one-letter search tells how many books will be searched.
+  const { includedCount, omittedCount } = result ??
+    buildSearch('x') ?? { includedCount: 0, omittedCount: 0 }
 
   const search = () => {
     if (result) window.open(result.url, '_blank', 'noopener,noreferrer')
@@ -90,7 +95,7 @@ export default function LibrarySearch({
         <Input
           name="library-search"
           label="Search all books"
-          helpText={`Full-text search across ${bookCount} ${bookCount === 1 ? 'book' : 'books'} in the Information Library. Results open in a new tab.`}
+          helpText={`Full-text search across ${omittedCount > 0 ? 'the ' : ''}${includedCount} ${omittedCount > 0 ? 'largest ' : ''}${includedCount === 1 ? 'book' : 'books'} in the Information Library. If you have several versions of a book, only the fullest one is searched. Results open in a new tab.`}
           placeholder="e.g. tomato blight"
           value={pattern}
           onChange={(e) => setPattern(e.target.value)}
@@ -125,10 +130,10 @@ export default function LibrarySearch({
           Search
         </StyledButton>
       </div>
-      {result && result.omittedCount > 0 && (
+      {omittedCount > 0 && (
         <p className="mt-2 text-sm text-text-muted">
-          {result.omittedCount} smaller {result.omittedCount === 1 ? 'book is' : 'books are'} left
-          out to keep the search request within size limits.
+          {omittedCount} smaller {omittedCount === 1 ? 'book is' : 'books are'} left out, because
+          Kiwix can only search a limited number of books at once.
         </p>
       )}
     </form>
