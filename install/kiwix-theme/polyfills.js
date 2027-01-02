@@ -5,6 +5,8 @@
 // file in through KIWIX_SERVE_CUSTOMIZED_RESOURCES. This file keeps the
 // original polyfill below and adds a dark theme that follows the system
 // setting, with a button to switch it that is remembered per browser.
+// It also adds a checkbox to the library that hides the smaller versions of a
+// title when a fuller one is installed.
 
 // --- Original kiwix-serve polyfill (unchanged) ---
 // A few browsers do not support the use of String.prototype.replaceAll method.
@@ -280,5 +282,323 @@ if (!String.prototype.replaceAll) {
   // Another tab switched the theme.
   window.addEventListener('storage', function (e) {
     if (e.key === STORAGE_KEY) apply();
+  });
+})();
+
+// --- NOMAD: one card per title in the library ---
+// Kiwix publishes many titles in several versions: with pictures, without, and
+// shortened. The library shows a card for each, and the cards look the same.
+// This adds a checkbox that leaves only the fullest version of every title.
+//
+// Kiwix's index.js asks the catalog for one batch of cards at a time. With the
+// checkbox on, those requests are answered from the whole filtered list minus
+// the smaller versions, so the book count, filters, sorting and loading more on
+// scroll keep working as Kiwix wrote them. Anything unexpected in a request or
+// an answer goes to Kiwix unchanged, without the checkbox.
+(function () {
+  'use strict';
+  if (window.__nomadKiwixVersions) return;
+  window.__nomadKiwixVersions = true;
+
+  var STORAGE_KEY = 'nomad-kiwix-hide-versions';
+  var CONTROL_ID = 'nomad-hide-versions';
+
+  // Fullest first. A book without a flavour is usually complete, but full and
+  // maxi say so.
+  var FLAVOURS = ['full', 'maxi', '', 'nopic', 'mini'];
+  var LABELS = ['Full', 'Full', 'Full', 'No pictures', 'Compact'];
+
+  // <title>[_<flavour>][_<YYYY-MM>[letter]], e.g. wikipedia_en_all_maxi_2026-12
+  var FILE_NAME = /^(.*?)(?:_(full|maxi|nopic|mini))?(?:_(\d{4}-\d{2})([a-z]?))?$/;
+  // The request index.js makes for a batch of cards.
+  var BATCH_URL = /^([^?#]*\/catalog\/v2\/entries\?)start=(\d+)&count=([1-9]\d*)((?:&[^#]*)?)$/;
+
+  var CSS = [
+    '.nomad-hide-versions{display:flex;align-items:center;gap:8px;min-height:30px;cursor:pointer;',
+    'font-family:roboto,sans-serif;font-size:1.3rem;color:#333}',
+    '.nomad-hide-versions input{flex:none;width:16px;height:16px;margin:0;cursor:pointer}',
+    '@media screen and (min-width:1101px){.kiwixNav__filters.nomad-has-versions{grid-template-columns:231px 231px auto}}',
+    '@media screen and (min-width:591px) and (max-width:1100px){.nomad-hide-versions{grid-column:span 2}}',
+    '.nomad-version{flex:none;align-self:center;margin:0 auto 0 8px;padding:3px 7px;border-radius:5px;',
+    'background:#e1e5e9;color:#333;font-family:roboto,sans-serif;font-size:1.1rem;white-space:nowrap}',
+    'html.nomad-dark .nomad-hide-versions{color:var(--nd-text)}',
+    'html.nomad-dark .nomad-version{background:var(--nd-surface2);color:var(--nd-text)}',
+  ].join('\n');
+
+  var kiwixFetch = window.fetch;
+  var memoryChoice = null; // used when localStorage is blocked
+
+  function isHiding() {
+    if (memoryChoice) return memoryChoice === 'on';
+    try {
+      return window.localStorage.getItem(STORAGE_KEY) !== 'off';
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function setHiding(on) {
+    var next = on ? 'on' : 'off';
+    try {
+      window.localStorage.setItem(STORAGE_KEY, next);
+      memoryChoice = null;
+    } catch (e) {
+      memoryChoice = next; // storage blocked: remember for this page view only
+    }
+  }
+
+  // --- Reading the catalog feed ---
+  // Entries are cut out as text and handed on untouched, so a card is built from
+  // exactly what Kiwix sent.
+
+  function field(xml, name) {
+    var m = new RegExp('<' + name + '>([^<]*)</' + name + '>').exec(xml);
+    return m ? m[1].trim() : '';
+  }
+
+  function readEntry(xml) {
+    // The author and publisher have a <name> of their own.
+    var own = xml.replace(/<(author|publisher)>[\s\S]*?<\/\1>/g, '');
+    var id = field(own, 'id');
+    if (!id) throw new Error('catalog entry without an id');
+    var link = (own.match(/<link\b[^>]*>/g) || []).filter(function (tag) {
+      return /\stype="text\/html"/.test(tag);
+    })[0];
+    var href = /\shref="([^"]*)"/.exec(link || '');
+    var file = href ? href[1].replace(/^.*\//, '') : '';
+    var parts = FILE_NAME.exec(file) || [];
+    var date = field(own, 'updated');
+    // The flavour is often missing, and sometimes written "_maxi".
+    var flavour = field(own, 'flavour').toLowerCase().replace(/^_+/, '') || parts[2] || '';
+    var rank = FLAVOURS.indexOf(flavour);
+    return {
+      xml: xml,
+      id: id,
+      file: file,
+      rank: rank,
+      // A flavour not listed above can't be ranked, so it counts as its own title.
+      title: JSON.stringify([
+        field(own, 'name').toLowerCase() || parts[1] || id,
+        field(own, 'language'),
+        rank < 0 ? flavour : '',
+      ]),
+      // Sorts as text. The letter tells apart two editions made in the same month.
+      edition: (parts[3] || date.slice(0, 7) || '0000-00') + (parts[4] || ' ') + date,
+    };
+  }
+
+  // Splits a complete feed into its entries and the text around them.
+  function readFeed(text) {
+    var entries = (text.match(/<entry>[\s\S]*?<\/entry>/g) || []).map(readEntry);
+    var total = /<totalResults>(\d+)<\/totalResults>/.exec(text);
+    if (!total || +total[1] !== entries.length) throw new Error('unexpected catalog feed');
+    var start = text.indexOf('<entry>');
+    return {
+      head: entries.length ? text.slice(0, start) : text,
+      tail: entries.length ? text.slice(text.lastIndexOf('</entry>') + 8) : '',
+      entries: entries,
+    };
+  }
+
+  function isFuller(a, b) {
+    if (a.rank !== b.rank) return a.rank < b.rank;
+    if (a.edition !== b.edition) return a.edition > b.edition;
+    return a.file < b.file;
+  }
+
+  function byTitle(entries) {
+    var titles = new Map();
+    entries.forEach(function (entry) {
+      var t = titles.get(entry.title);
+      if (!t) titles.set(entry.title, { best: entry, count: 1 });
+      else {
+        t.count++;
+        if (isFuller(entry, t.best)) t.best = entry;
+      }
+    });
+    return titles;
+  }
+
+  function keepFullest(feed) {
+    var titles = byTitle(feed.entries);
+    feed.entries = feed.entries.filter(function (entry) {
+      return titles.get(entry.title).best === entry;
+    });
+    return feed;
+  }
+
+  // Everything that matches `query`, in Kiwix's order.
+  function loadFeed(base, query) {
+    return kiwixFetch.call(window, base + 'start=0&count=-1' + query)
+      .then(function (resp) {
+        if (!resp.ok) throw new Error('catalog answered ' + resp.status);
+        return resp.text();
+      })
+      .then(readFeed);
+  }
+
+  function batch(feed, start, count) {
+    var head = feed.head.replace(
+      /<totalResults>\d+</,
+      '<totalResults>' + feed.entries.length + '<'
+    );
+    var cards = feed.entries.slice(start, start + count).map(function (entry) {
+      return entry.xml;
+    });
+    return new Response(head + cards.join('\n') + feed.tail, {
+      status: 200,
+      headers: { 'Content-Type': 'application/atom+xml; charset=utf-8' },
+    });
+  }
+
+  // --- Answering index.js ---
+
+  var list = null; // the hidden-versions list index.js is paging through
+  var latest = 0; // number of the newest list; older answers are dropped
+
+  function answer(input, init) {
+    var m = typeof input === 'string' && !init ? BATCH_URL.exec(input) : null;
+    if (!m) return kiwixFetch.apply(window, arguments);
+
+    var base = m[1];
+    var start = +m[2];
+    var query = m[4];
+    var pass = function () {
+      return kiwixFetch.call(window, input);
+    };
+
+    if (start === 0) {
+      latest++;
+      list = isHiding() ? { query: query, feed: loadFeed(base, query).then(keepFullest) } : null;
+      if (!list) loadLabels(base);
+    }
+    var mine = list && list.query === query ? list : null;
+    var result = !mine
+      ? pass()
+      : mine.feed.then(
+          function (feed) {
+            showControl(true);
+            return batch(feed, start, +m[3]);
+          },
+          function () {
+            if (list === mine) {
+              list = null; // the next batches come from Kiwix too
+              showControl(false);
+            }
+            return pass();
+          }
+        );
+
+    // index.js adds every answer to the cards on the page, so one that arrives
+    // after the filters or the checkbox changed would mix two lists.
+    var number = latest;
+    var current = function (settle) {
+      return function (value) {
+        return number === latest ? settle(value) : new Promise(function () {});
+      };
+    };
+    return result.then(
+      current(function (resp) { return resp; }),
+      current(function (err) { throw err; })
+    );
+  }
+
+  // --- Labels, shown while every version has its own card ---
+
+  var labels = null; // entry id -> label, for titles with more than one version
+  var labelsLoading = false;
+
+  // Uses the whole library, so a filter that matches one version still labels it.
+  function loadLabels(base) {
+    if (labels) return showControl(true);
+    if (labelsLoading) return;
+    labelsLoading = true;
+    loadFeed(base, '').then(
+      function (feed) {
+        var titles = byTitle(feed.entries);
+        labels = new Map();
+        feed.entries.forEach(function (entry) {
+          if (entry.rank >= 0 && titles.get(entry.title).count > 1) {
+            labels.set(entry.id, LABELS[entry.rank]);
+          }
+        });
+        labelsLoading = false;
+        showControl(true);
+        updateLabels();
+      },
+      function () {
+        labelsLoading = false;
+        if (!isHiding()) showControl(false);
+      }
+    );
+  }
+
+  function updateLabels() {
+    var show = labels && !isHiding();
+    document.querySelectorAll('.book__list .book').forEach(function (card) {
+      var label = card.querySelector('.nomad-version');
+      var text = show ? labels.get(card.getAttribute('data-id')) : undefined;
+      if (!text) {
+        if (label) label.remove();
+        return;
+      }
+      var language = card.querySelector('.book__meta .book__languageTag');
+      if (label || !language) return;
+      label = document.createElement('span');
+      label.className = 'nomad-version';
+      label.textContent = text;
+      language.insertAdjacentElement('afterend', label);
+    });
+  }
+
+  // --- The checkbox ---
+
+  // Shown once the catalog was read as expected, so it is never there without effect.
+  function showControl(show) {
+    var box = document.getElementById(CONTROL_ID);
+    var filters = document.querySelector('.kiwixNav__filters');
+    if (!show) {
+      if (box) box.parentNode.remove();
+      filters.classList.remove('nomad-has-versions');
+      return;
+    }
+    if (box) return;
+    var label = document.createElement('label');
+    label.className = 'nomad-hide-versions';
+    box = document.createElement('input');
+    box.type = 'checkbox';
+    box.id = CONTROL_ID;
+    box.checked = isHiding();
+    box.addEventListener('change', function () {
+      setHiding(box.checked);
+      updateLabels();
+      // index.js reloads the cards for the current filters on this event.
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    var text = document.createElement('span');
+    text.textContent = 'Hide versions already included in a bigger one';
+    label.appendChild(box);
+    label.appendChild(text);
+    filters.appendChild(label);
+    filters.classList.add('nomad-has-versions');
+  }
+
+  // index.js loads its first cards on window.onload, after this.
+  document.addEventListener('DOMContentLoaded', function () {
+    var books = document.querySelector('.kiwixHomeBody .book__list');
+    if (
+      !books ||
+      !document.querySelector('.kiwixNav__filters #languageFilter') ||
+      !document.querySelector('.kiwixNav__filters #categoryFilter') ||
+      !kiwixFetch || !window.Response || !window.MutationObserver
+    ) {
+      return; // the article viewer, or a library page this was not written for
+    }
+    var style = document.createElement('style');
+    style.id = 'nomad-kiwix-versions';
+    style.textContent = CSS;
+    document.head.appendChild(style);
+    new MutationObserver(updateLabels).observe(books, { childList: true });
+    window.fetch = answer;
   });
 })();
