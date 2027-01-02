@@ -221,6 +221,10 @@ export class KiwixLibraryService {
       title: b.title,
       language: b.language ?? null,
       articleCount: b.articleCount ?? null,
+      kiwixName: b.name ?? null,
+      flavour: b.flavour ?? null,
+      date: b.date ?? null,
+      tags: b.tags ?? null,
     }))
   }
 
