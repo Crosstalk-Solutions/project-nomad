@@ -34,6 +34,7 @@ MANAGEMENT_COMPOSE_FILE_URL="https://raw.githubusercontent.com/Crosstalk-Solutio
 START_SCRIPT_URL="https://raw.githubusercontent.com/Crosstalk-Solutions/project-nomad/refs/heads/main/install/start_nomad.sh"
 STOP_SCRIPT_URL="https://raw.githubusercontent.com/Crosstalk-Solutions/project-nomad/refs/heads/main/install/stop_nomad.sh"
 UPDATE_SCRIPT_URL="https://raw.githubusercontent.com/Crosstalk-Solutions/project-nomad/refs/heads/main/install/update_nomad.sh"
+CONSOLE_SCRIPT_URL="https://raw.githubusercontent.com/Crosstalk-Solutions/project-nomad/refs/heads/main/install/nomad_console.sh"
 script_option_debug='true'
 accepted_terms='false'
 local_ip_address=''
@@ -471,6 +472,7 @@ download_helper_scripts() {
   local start_script_path="${NOMAD_DIR}/start_nomad.sh"
   local stop_script_path="${NOMAD_DIR}/stop_nomad.sh"
   local update_script_path="${NOMAD_DIR}/update_nomad.sh"
+  local console_script_path="${NOMAD_DIR}/nomad_console.sh"
 
   echo -e "${YELLOW}#${RESET} Downloading helper scripts...\\n"
   if ! curl -fsSL --retry 5 --retry-delay 3 "$START_SCRIPT_URL" -o "$start_script_path"; then
@@ -491,7 +493,13 @@ download_helper_scripts() {
   fi
   chmod +x "$update_script_path"
 
-  echo -e "${GREEN}#${RESET} Helper scripts downloaded successfully to $start_script_path, $stop_script_path, and $update_script_path.\\n"
+  if ! curl -fsSL --retry 5 --retry-delay 3 "$CONSOLE_SCRIPT_URL" -o "$console_script_path"; then
+    echo -e "${RED}#${RESET} Failed to download the console script. Please check the URL and try again."
+    exit 1
+  fi
+  chmod +x "$console_script_path"
+
+  echo -e "${GREEN}#${RESET} Helper scripts downloaded successfully to $start_script_path, $stop_script_path, $update_script_path, and $console_script_path.\\n"
 }
 
 start_management_containers() {

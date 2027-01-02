@@ -5,12 +5,14 @@ on:
     paths:
       - 'install/install_nomad.sh'
       - 'install/management_compose.yaml'
+      - 'install/nomad_console.sh'
       - 'install/tests/**'
       - '.github/workflows/test-installer.yml'
   pull_request:
     paths:
       - 'install/install_nomad.sh'
       - 'install/management_compose.yaml'
+      - 'install/nomad_console.sh'
       - 'install/tests/**'
       - '.github/workflows/test-installer.yml'
 
@@ -24,3 +26,7 @@ jobs:
       # so it needs no root, Docker, or network.
       - name: Run installer preflight tests
         run: bash install/tests/install_nomad_preflight_test.sh
+
+      # Stubs docker and the helper scripts. Runs as root because the console requires it.
+      - name: Run console tests
+        run: sudo bash install/tests/nomad_console_test.sh

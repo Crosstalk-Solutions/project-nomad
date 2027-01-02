@@ -178,6 +178,12 @@ Once installed, Project NOMAD has a few helper scripts should you ever need to t
 
 ###
 
+###### Console - A terminal menu for the start, stop and update scripts below
+```bash
+sudo bash /opt/project-nomad/nomad_console.sh
+```
+###
+
 ###### Start Script - Starts all installed project containers
 ```bash
 sudo bash /opt/project-nomad/start_nomad.sh
