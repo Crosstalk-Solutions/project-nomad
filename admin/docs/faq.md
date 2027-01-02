@@ -287,6 +287,11 @@ The system is designed to recover gracefully. If an update fails:
 
 For advanced troubleshooting or when you can't access the web interface, NOMAD includes helper scripts in `/opt/project-nomad`:
 
+**Open the console (a menu for the start, stop and update scripts):**
+```bash
+sudo bash /opt/project-nomad/nomad_console.sh
+```
+
 **Start all services:**
 ```bash
 sudo bash /opt/project-nomad/start_nomad.sh
