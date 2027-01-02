@@ -7,6 +7,7 @@ import {
   groupSearchableBooksByLanguage,
   keepFullestVersions,
   kiwixBookNameFromPath,
+  lacksFullTextIndex,
   maxBooksPerSearch,
   parseBookLanguages,
   pickDefaultSearchLanguage,
@@ -14,6 +15,8 @@ import {
 } from '../../app/utils/kiwix_search.js'
 
 const BASE = 'http://nomad.local:8090'
+// The largest book in the library measured for #1846.
+const STACK_OVERFLOW_ARTICLES = 30_594_570
 
 function book(name: string, language: string | null, articleCount?: number): SearchableBook {
   return { name, title: name, language, articleCount }
@@ -181,6 +184,43 @@ test('grouping searches one version per title, separately for each language', ()
   ])
 })
 
+// --- books without a full-text index (#1846) ---
+
+test('only a clear _ftindex:no says a book has no full-text index', () => {
+  assert.equal(lacksFullTextIndex('maps;_category:maps;_ftindex:no'), true)
+  assert.equal(lacksFullTextIndex('_ftindex:no; maps'), true)
+  // The older form without a value means there is an index.
+  for (const tags of ['wikipedia;_ftindex', '_ftindex:yes;_ftindex', '_ftindex:no;_ftindex:yes']) {
+    assert.equal(lacksFullTextIndex(tags), false, tags)
+  }
+  for (const tags of [null, undefined, '', 'maps;_pictures:no', 'my_ftindex:no']) {
+    assert.equal(lacksFullTextIndex(tags), false, String(tags))
+  }
+})
+
+test('books without a full-text index take no places and are not counted as left out', () => {
+  const groups = groupSearchableBooksByLanguage([
+    { ...book('maps_en_big', 'eng', STACK_OVERFLOW_ARTICLES), tags: '_ftindex:no' },
+    { ...book('maps_fr', 'fra', 10), tags: 'maps;_ftindex:no' },
+    { ...book('maps_guide_en', 'eng', 20), tags: 'maps' },
+    { ...book('wikibooks_en', 'eng', 30), tags: '_ftindex:yes' },
+  ])
+  assert.deepEqual(groups, [
+    { language: 'eng', bookNames: ['wikibooks_en', 'maps_guide_en'], largestArticleCount: 30 },
+  ])
+  const result = buildKiwixMultiBookSearchUrl({ baseUrl: BASE, pattern: 'x', ...groups[0] })
+  assert.equal(result?.includedCount, 2)
+  assert.equal(result?.omittedCount, 0)
+})
+
+test('a smaller version is searched when the fullest has no full-text index', () => {
+  const [group] = groupSearchableBooksByLanguage([
+    { ...version('wiki_all_maxi_2026-01', 'wiki_all', 'maxi'), tags: '_ftindex:no' },
+    { ...version('wiki_all_nopic_2026-01', 'wiki_all', 'nopic'), tags: '_ftindex:yes' },
+  ])
+  assert.deepEqual(group.bookNames, ['wiki_all_nopic_2026-01'])
+})
+
 // --- pickDefaultSearchLanguage ---
 
 const GROUPS = [
@@ -309,8 +349,6 @@ test('returns null when not even one book fits the limit', () => {
 })
 
 // --- combined index limit (#1846) ---
-
-const STACK_OVERFLOW_ARTICLES = 30_594_570
 
 test('the measured library stays below the 140 books that worked', () => {
   const max = maxBooksPerSearch(STACK_OVERFLOW_ARTICLES)

@@ -224,6 +224,7 @@ export class KiwixLibraryService {
       kiwixName: b.name ?? null,
       flavour: b.flavour ?? null,
       date: b.date ?? null,
+      tags: b.tags ?? null,
     }))
   }
 

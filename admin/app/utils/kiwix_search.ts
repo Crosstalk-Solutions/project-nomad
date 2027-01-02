@@ -27,6 +27,9 @@
  *   book) x (number of books) passes 2^32, many searches answer with an error page
  *   (#1846), so the number of books is capped as well (`maxBooksPerSearch`).
  *
+ * Books whose tags say they have no full-text index (map ZIMs, for example) can't be
+ * searched at all. They are left out before anything is counted, so they take no places.
+ *
  * Kiwix publishes many titles in several versions (with pictures, without, shortened).
  * Searching more than one lists the same article several times and uses up places, so
  * only the fullest installed version of each title is searched.
@@ -47,6 +50,8 @@ export interface SearchableBook {
   flavour?: string | null
   /** The ZIM's `Date`, e.g. `2026-12-11`. */
   date?: string | null
+  /** Raw `tags` attribute, separated by semicolons: `wikipedia;_pictures:no;_ftindex:yes`. */
+  tags?: string | null
 }
 
 export interface SearchLanguageGroup {
@@ -105,6 +110,19 @@ export function parseBookLanguages(language: string | null | undefined): string[
     .filter((l) => l.length > 0)
 }
 
+/**
+ * True when a book's tags clearly say it has no full-text index. The older `_ftindex`,
+ * without a value, means it has one (libkiwix `convertTags`). libkiwix reads a missing tag
+ * as "no index", but many searchable ZIMs never got the tag, so those are kept.
+ */
+export function lacksFullTextIndex(tags: string | null | undefined): boolean {
+  const values = (tags ?? '')
+    .split(';')
+    .map((tag) => tag.trim())
+    .filter((tag) => tag === '_ftindex' || tag.startsWith('_ftindex:'))
+  return values.length > 0 && values.every((tag) => tag === '_ftindex:no')
+}
+
 /** Fullest first. A book without a flavour is usually complete, but `full`/`maxi` say so. */
 const FLAVOUR_ORDER = ['full', 'maxi', '', 'nopic', 'mini']
 
@@ -153,7 +171,8 @@ export function keepFullestVersions(books: readonly SearchableBook[]): Searchabl
 
 /**
  * Group books by their single language, leaving out multi-language and language-less
- * books (either makes kiwix-serve answer `confusion-of-tongues`). Groups are ordered by
+ * books (either makes kiwix-serve answer `confusion-of-tongues`) and books without a
+ * full-text index. Groups are ordered by
  * book count, most first (ties by code), so the first group is the dominant language.
  * Within a group only the fullest version of each title is kept, and books are ordered
  * largest first so that small books are the ones dropped when not all can be searched.
@@ -163,7 +182,7 @@ export function groupSearchableBooksByLanguage(
 ): SearchLanguageGroup[] {
   const byLanguage = new Map<string, SearchableBook[]>()
   for (const book of books) {
-    if (!book.name) continue
+    if (!book.name || lacksFullTextIndex(book.tags)) continue
     const languages = parseBookLanguages(book.language)
     if (languages.length !== 1) continue
     const [language] = languages
